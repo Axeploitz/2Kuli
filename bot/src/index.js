@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, Events,
-  StringSelectMenuBuilder,
+  StringSelectMenuBuilder, LabelBuilder,
   GatewayIntentBits, MessageFlags, SnowflakeUtil, ModalBuilder, OAuth2Scopes, PermissionFlagsBits,
   SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js'
@@ -10,7 +10,9 @@ import {
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { extname } from 'node:path'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { CURRENCIES, convertIdr, formatMoney } from './currency.js'
+import { announcement } from './announce.js'
 import {
   dashboardEnabled, dashboardNameById, getSetting, getTransactionByRef, markProcessed, recordTransaction, setSetting, watchSettings, watchTransactions,
 } from './dashboard.js'
@@ -34,8 +36,18 @@ const RED = 0xe5534b
 const TOPIC_PREFIX = 'Tiket topup · uid:'
 const VIA_LABEL = { payout: 'Via Payouts', username: 'Via Username' }
 const VIA_EMOJI = { payout: '🏛️', username: '👤' }
-// Via Username bisa dinonaktifkan sementara (VIA_USERNAME_ENABLED=false) — tampil "segera hadir" seperti QRIS
-const VIA_USERNAME_ENABLED = !/^(0|false|no|tidak)$/i.test(process.env.VIA_USERNAME_ENABLED || 'true')
+// Via Username bisa dibuka/tutup lewat /bukausn dan /tutupusn (disimpan di app_settings 'topup_username_open').
+// VIA_USERNAME_ENABLED di .env hanya nilai awal kalau pengaturan belum pernah disimpan.
+let usernameOpen = !/^(0|false|no|tidak)$/i.test(process.env.VIA_USERNAME_ENABLED || 'true')
+
+// Diskon pricelist (%) lewat /diskon <persen> atau /diskon10, reset lewat /stopdiskon (app_settings 'topup_discount').
+// Diskon dikunci per tiket saat buyer klik Payment (disimpan di topic: disc:<persen>),
+// jadi nominal yang dibayar & dicatat tidak berubah walau diskon diganti/dihentikan di tengah jalan.
+const MAX_DISCOUNT = 90
+let discountPct = 0
+const cleanDiscount = (v) => { const n = Math.floor(Number(v) || 0); return n >= 1 && n <= MAX_DISCOUNT ? n : 0 }
+/** Diskon yang terkunci di tiket (0 kalau pesanan belum/tidak dikunci dengan diskon) */
+const lockedDiscount = (channel) => cleanDiscount(/disc:(\d+)/.exec(channel?.topic || '')?.[1])
 
 const BOT_PERMISSIONS = [
   PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages, PermissionFlagsBits.EmbedLinks,
@@ -59,10 +71,45 @@ const commands = [
     .setDescription('Minta buyer di tiket ini memberi rating & testimoni')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('bukausn')
+    .setDescription('Buka topup Via Username')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('tutupusn')
+    .setDescription('Tutup topup Via Username (mis. stock username habis)')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('diskon')
+    .setDescription('Pasang diskon untuk semua pricelist (bisa juga ketik /diskon10 untuk 10%)')
+    .addIntegerOption((o) => o.setName('persen').setDescription('Besar diskon dalam persen, mis. 10').setRequired(true).setMinValue(1).setMaxValue(MAX_DISCOUNT))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('opentopup')
+    .setDescription('Buka topup Robux + kirim pengumuman ke #indo-chat & #cek-topup')
+    .addBooleanOption((o) => o.setName('umumkan').setDescription('Kirim pengumuman? (default: ya)'))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('closetopup')
+    .setDescription('Tutup topup Robux + kirim pengumuman ke #indo-chat & #cek-topup')
+    .addBooleanOption((o) => o.setName('umumkan').setDescription('Kirim pengumuman? (default: ya)'))
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
+    .setName('stopdiskon')
+    .setDescription('Hentikan diskon, pricelist kembali normal')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
 ]
 
 // GuildMessages + MessageContent: supaya bot bisa melihat screenshot bukti transfer yang dikirim buyer
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] })
+// enforceNonce: setiap pesan bot diberi nonce unik, jadi kalau discord.js mengirim ulang karena Discord lambat (>15 dtk),
+// pesan yang sama tidak terkirim dua kali
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent], enforceNonce: true })
 
 async function registerCommands(guild) {
   await guild.commands.set(commands.map((cmd) => cmd.toJSON()))
@@ -80,12 +127,29 @@ client.once(Events.ClientReady, async (c) => {
   else await registerCommands(guild)
   watchTransactions(syncProcessButton)
   topupOpen = (await getSetting('topup_open', true)) !== false
+  usernameOpen = (await getSetting('topup_username_open', usernameOpen)) !== false
+  console.log(usernameOpen ? '👤 Via Username: BUKA' : '👤 Via Username: TUTUP')
+  discountPct = cleanDiscount(await getSetting('topup_discount', 0))
+  console.log(discountPct ? `🏷️  Diskon aktif: ${discountPct}%` : '🏷️  Diskon: tidak ada')
   console.log(topupOpen ? '🟢 Tiket topup: BUKA' : '🔴 Tiket topup: TUTUP')
   watchSettings(async (key, value) => {
+    if (key === 'topup_username_open') {
+      usernameOpen = value !== false
+      return refreshPanel()
+    }
+    if (key === 'topup_discount') {
+      discountPct = cleanDiscount(value)
+      return refreshPanel()
+    }
     if (key !== 'topup_open') return
-    topupOpen = value !== false
-    console.log(topupOpen ? '🟢 Tiket topup dibuka dari website' : '🔴 Tiket topup ditutup dari website')
+    const open = value !== false
+    if (open === topupOpen) return // tidak berubah (mis. gema dari /opentopup /closetopup)
+    // Tombol buka/tutup di website = /opentopup /closetopup: ubah panel + kirim pengumuman
+    topupOpen = open
+    console.log(open ? '🟢 Tiket topup dibuka dari website' : '🔴 Tiket topup ditutup dari website')
     await refreshPanel()
+    const sent = await announceTopup(open)
+    console.log(`📣 Pengumuman ${open ? 'buka' : 'tutup'} dari website:`, sent.join(' · '))
   })
   await refreshPanel()
   console.log(dashboardEnabled ? '🔗 Terhubung ke dashboard website (Supabase).' : '⚠️  SUPABASE_SECRET_KEY belum diisi: transaksi belum tercatat otomatis ke dashboard.')
@@ -102,6 +166,25 @@ const ticketOwnerId = (channel) => channel?.topic?.startsWith(TOPIC_PREFIX) ? ch
 const isStaff = (member) => member?.permissions?.has(PermissionFlagsBits.ManageGuild) || STAFF_ROLES.some((r) => member?.roles?.cache?.has(r))
 const canUseTicket = (interaction) => ticketOwnerId(interaction.channel) === interaction.user.id || isStaff(interaction.member)
 const ephemeral = (content) => ({ content, flags: MessageFlags.Ephemeral })
+// ---------- Bahasa layanan ----------
+// Buyer memilih bahasa setelah mengisi username; disimpan di topic tiket (lang:id / lang:en).
+// Semua teks memakai bahasa tiket yang sedang ditangani (AsyncLocalStorage).
+// Di luar tiket (panel, #testimoni, sebelum memilih bahasa) teks tampil dua bahasa.
+const langStore = new AsyncLocalStorage()
+const ticketLang = (channel) => (/lang:(id|en)/.exec(channel?.topic || '')?.[1]) || (ticketOwnerId(channel) ? 'id' : null)
+const withLang = (lang, fn) => langStore.run(lang || 'both', fn)
+const curLang = () => langStore.getStore() || 'both'
+/** Kalimat: sesuai bahasa tiket; kalau belum ada bahasa → Indonesia, lalu Inggris (miring) di bawahnya */
+const bi = (id, en) => ({ id, en }[curLang()] ?? `${id}\n*${en}*`)
+/** Beberapa baris: sesuai bahasa tiket; kalau belum ada bahasa → blok Indonesia, lalu blok Inggris (miring) */
+const biLines = (idLines, enLines) => {
+  const l = curLang()
+  if (l === 'id') return idLines.join('\n')
+  if (l === 'en') return enLines.join('\n')
+  return [...idLines, '', ...enLines.map((x) => (x ? `*${x}*` : ''))].join('\n')
+}
+/** Label pendek (tombol, judul, nama kolom): sesuai bahasa tiket; kalau belum ada bahasa → "Indonesia / English" */
+const L = (id, en) => ({ id, en }[curLang()] ?? `${id} / ${en}`)
 
 /** Hapus channel tiket setelah jeda; aman kalau channel sudah terhapus duluan */
 function deleteChannelLater(channel, ms, reason) {
@@ -121,10 +204,14 @@ const lastActivity = new Map() // channelId -> timestamp
 const idleWarnings = new Map() // channelId -> pesan peringatan
 const paidTickets = new Set()
 const closingTickets = new Set()
-const PAID_MARKERS = new Set([
+const PAID_MARKERS = [
   'Menunggu konfirmasi pembayaran', 'Pembayaran dikonfirmasi ✅', 'Pembayaran tidak valid ❌',
   'Langkah 4 · Pesanan diterima', 'Untuk owner · Proses pesanan', 'Langkah terakhir · Testimoni',
-])
+  'Waiting for payment confirmation', 'Payment confirmed ✅', 'Invalid payment ❌',
+  'Step 4 · Order received', 'For owners · Process order', 'Final step · Testimonial',
+]
+const ORDER_LOCKED_MARKERS = ['Pesanan dikonfirmasi ✅', 'Order confirmed ✅']
+const isPaidMarker = (name) => !!name && PAID_MARKERS.some((m) => name.startsWith(m))
 
 function touchTicket(channel) {
   if (!ticketOwnerId(channel)) return
@@ -139,7 +226,7 @@ function touchTicket(channel) {
 async function ticketIsPaid(channel) {
   if (paidTickets.has(channel.id)) return true
   const msgs = await channel.messages.fetch({ limit: 100 }).catch(() => null)
-  const paid = !!msgs?.some((m) => m.author.id === client.user.id && m.embeds?.some((e) => PAID_MARKERS.has(e.author?.name)))
+  const paid = !!msgs?.some((m) => m.author.id === client.user.id && m.embeds?.some((e) => isPaidMarker(e.author?.name)))
   if (paid) paidTickets.add(channel.id)
   return paid
 }
@@ -168,7 +255,10 @@ async function sweepIdleTickets() {
 
     if (idle >= IDLE_CLOSE_MS) {
       idleWarnings.delete(channel.id)
-      await channel.send(`⏰ Tiket ditutup otomatis karena tidak ada aktivitas selama ${Math.round(IDLE_CLOSE_MS / 60_000)} menit. Kalau masih mau order, silakan buka tiket baru ya 🙏`).catch(() => {})
+      await withLang(ticketLang(channel), () => channel.send(bi(
+        `⏰ Tiket ditutup otomatis karena tidak ada aktivitas selama ${Math.round(IDLE_CLOSE_MS / 60_000)} menit. Kalau masih mau order, silakan buka tiket baru ya 🙏`,
+        `This ticket was closed automatically after ${Math.round(IDLE_CLOSE_MS / 60_000)} minutes of inactivity. Feel free to open a new ticket if you still want to order 🙏`,
+      ))).catch(() => {})
       deleteChannelLater(channel, 10_000, 'Auto close: tidak ada aktivitas')
     } else if (!idleWarnings.has(channel.id)) {
       await warnIdle(channel, IDLE_CLOSE_MS - idle)
@@ -179,16 +269,44 @@ async function sweepIdleTickets() {
 async function warnIdle(channel, remainingMs) {
   const buyer = ticketOwnerId(channel)
   const minutes = Math.max(1, Math.round(remainingMs / 60_000))
-  const warning = await channel.send({
-    content: `<@${buyer}> ⏳ Tiket ini akan **ditutup otomatis dalam ${minutes} menit** kalau tidak ada aktivitas. Lanjutkan pesanan atau kirim pesan apa saja untuk menahannya.`,
+  const warning = await withLang(ticketLang(channel), () => channel.send({
+    content: `<@${buyer}> ` + bi(
+      `⏳ Tiket ini akan **ditutup otomatis dalam ${minutes} menit** kalau tidak ada aktivitas. Lanjutkan pesanan atau kirim pesan apa saja untuk menahannya.`,
+      `This ticket will be **closed automatically in ${minutes} minute${minutes === 1 ? '' : 's'}** if there is no activity. Continue your order or send any message to keep it open.`,
+    ),
     allowedMentions: { users: [buyer] },
-  }).catch(() => null)
+  })).catch(() => null)
   if (warning) idleWarnings.set(channel.id, warning)
 }
 
 client.on(Events.MessageCreate, (message) => {
-  if (!message.author.bot) touchTicket(message.channel)
+  if (message.author.bot) return
+  touchTicket(message.channel)
+  const m = /^\/(?:diskon\s*(\d{1,3})\s*%?|(stopdiskon))$/i.exec(message.content.trim())
+  if (m && message.inGuild()) textDiscountCommand(message, m[2] ? 0 : Number(m[1])).catch((e) => console.error('Perintah diskon gagal:', e.message))
 })
+
+/** Pasang / hentikan diskon, lalu perbarui panel. pct 0 = stop. */
+async function setDiscount(pct) {
+  discountPct = pct
+  await setSetting('topup_discount', pct)
+  await refreshPanel()
+}
+const discountReply = (pct) => (pct
+  ? `🏷️ Diskon **${pct}%** aktif untuk semua pricelist. Panel sudah diperbarui. Ketik **/stopdiskon** untuk kembali normal.`
+  : '✅ Diskon dihentikan, pricelist kembali normal. Panel sudah diperbarui.')
+
+// Versi ketik biasa: "/diskon10" → diskon 10% (Discord tidak bisa membuat slash command dengan angka bebas)
+async function textDiscountCommand(message, pct) {
+  const member = message.member || await message.guild.members.fetch(message.author.id).catch(() => null)
+  if (!isStaff(member) && !OWNER_IDS.includes(message.author.id)) return
+  await message.delete().catch(() => {})
+  const reply = pct > MAX_DISCOUNT || (pct !== 0 && pct < 1)
+    ? `⚠️ Diskon harus antara 1% dan ${MAX_DISCOUNT}%.`
+    : (await setDiscount(pct), discountReply(pct))
+  const sent = await message.channel.send(reply).catch(() => null)
+  if (sent) setTimeout(() => sent.delete().catch(() => {}), 8000)
+}
 
 // Hapus otomatis balasan "Only you can see this" supaya tidak menumpuk
 const AUTO_DISMISS_MS = 10_000
@@ -201,43 +319,111 @@ function panelMessage(open = topupOpen) {
   if (!open) {
     const embed = new EmbedBuilder()
       .setColor(RED)
-      .setTitle('Topup Robux · 2Kuli — TUTUP')
-      .setDescription([
+      .setTitle('Topup Robux · 2Kuli — TUTUP / CLOSED')
+      .setDescription(biLines([
         '🔴 Layanan topup sedang **tutup** untuk sementara.',
-        '',
         'Panel ini akan **otomatis buka kembali** saat layanan sudah tersedia. Terima kasih sudah menunggu!',
-      ].join('\n'))
-      .setFooter({ text: 'Tiket yang sudah terbuka tetap diproses seperti biasa.' })
+      ], [
+        '🔴 Topup service is temporarily **closed**.',
+        'This panel will **reopen automatically** once the service is available again. Thank you for waiting!',
+      ]))
+      .setFooter({ text: 'Tiket yang sudah terbuka tetap diproses seperti biasa. · Open tickets are still processed as usual.' })
     const row = new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('ticket:open:closed').setLabel('Topup sedang tutup').setEmoji('🔒').setStyle(ButtonStyle.Secondary).setDisabled(true),
+      new ButtonBuilder().setCustomId('ticket:open:closed').setLabel('Topup tutup / Closed').setEmoji('🔒').setStyle(ButtonStyle.Secondary).setDisabled(true),
     )
     return { embeds: [embed], components: [row] }
   }
-  const list = (via) => PRICES[via].map(([r, p]) => `\`${r.toLocaleString('id-ID').padStart(6)}R\` ${rupiah(p)}`).join('\n')
+  const list = (via) => PRICES[via].map(([r, p]) => `\`${r.toLocaleString('id-ID').padStart(6)}R\` ${priceText(p, discountPct, false)}`).join('\n')
   const embed = new EmbedBuilder()
     .setColor(GOLD)
-    .setTitle('Topup Robux · 2Kuli')
-    .setDescription([
+    .setTitle(discountPct ? `Topup Robux · 2Kuli — 🏷️ DISKON ${discountPct}%` : 'Topup Robux · 2Kuli')
+    .setDescription(biLines([
+      ...(discountPct ? [`🏷️ **DISKON ${discountPct}%** untuk semua jumlah & metode! Harga di bawah sudah termasuk diskon.`] : []),
       '🟢 Layanan topup sedang **buka**. Pilih metode di bawah, lalu masukkan username Roblox kamu.',
-      '',
       `${VIA_EMOJI.payout} **Via Payouts**: Robux dikirim lewat payout community **2Kuli Project** (wajib join min. 14 hari).`,
-      VIA_USERNAME_ENABLED
+      usernameOpen
         ? `${VIA_EMOJI.username} **Via Username**: Robux dikirim langsung ke akunmu, cukup username Roblox (tanpa syarat community).`
-        : `${VIA_EMOJI.username} **Via Username**: *segera hadir*, untuk sementara belum tersedia.`,
-    ].join('\n'))
+        : `${VIA_EMOJI.username} **Via Username**: 🔴 **sementara tutup** (stock terbatas). Silakan pakai Via Payouts dulu.`,
+    ], [
+      ...(discountPct ? [`🏷️ **${discountPct}% OFF** on every amount & method! Prices below already include the discount.`] : []),
+      '🟢 Topup service is **open**. Choose a method below, then enter your Roblox username.',
+      `${VIA_EMOJI.payout} **Via Payouts**: Robux is sent through the **2Kuli Project** community payout (must be a member for at least 14 days).`,
+      usernameOpen
+        ? `${VIA_EMOJI.username} **Via Username**: Robux is sent directly to your account, just your Roblox username (no community requirement).`
+        : `${VIA_EMOJI.username} **Via Username**: 🔴 **temporarily closed** (limited stock). Please use Via Payouts for now.`,
+    ]))
     .addFields(
       { name: `${VIA_EMOJI.payout} Via Payouts`, value: list('payout'), inline: true },
-      { name: `${VIA_EMOJI.username} Via Username${VIA_USERNAME_ENABLED ? '' : ' (segera hadir)'}`, value: list('username'), inline: true },
+      { name: `${VIA_EMOJI.username} Via Username${usernameOpen ? '' : ' (tutup / closed)'}`, value: list('username'), inline: true },
     )
-    .setFooter({ text: 'Hanya kamu dan admin yang bisa melihat channel tiket.' })
+    .setFooter({ text: 'Hanya kamu dan admin yang bisa melihat channel tiket. · Only you and the admins can see your ticket channel.' })
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('ticket:open:username').setEmoji(VIA_EMOJI.username)
-      .setLabel(VIA_USERNAME_ENABLED ? 'Topup Via Username' : 'Via Username (segera hadir)')
-      .setStyle(VIA_USERNAME_ENABLED ? ButtonStyle.Primary : ButtonStyle.Secondary)
-      .setDisabled(!VIA_USERNAME_ENABLED),
+      .setLabel(usernameOpen ? 'Topup Via Username' : 'Via Username (tutup / closed)')
+      .setStyle(usernameOpen ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setDisabled(!usernameOpen),
     new ButtonBuilder().setCustomId('ticket:open:payout').setLabel('Topup Via Payouts').setEmoji(VIA_EMOJI.payout).setStyle(ButtonStyle.Success),
   )
   return { embeds: [embed], components: [row] }
+}
+
+// ---------- Buka / tutup topup + pengumuman ----------
+const channelIds = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
+const ANNOUNCE_CHANNEL_IDS = channelIds(process.env.ANNOUNCE_CHANNEL_IDS ?? '1422033268169113631,1443289465031233709') // versi Indonesia
+const ANNOUNCE_CHANNEL_IDS_EN = channelIds(process.env.ANNOUNCE_CHANNEL_IDS_EN ?? '1575530534917115975') // versi Inggris (#international-chat)
+const TICKET_TOPUP_CHANNEL_ID = process.env.TICKET_TOPUP_CHANNEL_ID || '1438996808381628617'
+const TESTIMONIAL_CHANNEL_ID = process.env.TESTIMONIAL_CHANNEL_ID || '1456448582076076274'
+const PRICELIST_FILE = fileURLToPath(new URL('../assets/pricelist.png', import.meta.url)) // Via Payouts
+const PRICELIST_USERNAME_FILE = fileURLToPath(new URL('../assets/pricelist-username.png', import.meta.url)) // ikut dikirim kalau Via Username buka
+
+async function toggleTopup(interaction, open) {
+  const announce = interaction.options.getBoolean('umumkan') ?? true
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+  // Kalau statusnya sudah sama (mis. /opentopup saat sudah buka), cukup kirim pengumuman saja
+  const already = topupOpen === open
+  if (!already) {
+    topupOpen = open // diubah dulu, supaya event realtime dari setSetting tidak dianggap klik tombol website
+    await setSetting('topup_open', open)
+    await refreshPanel()
+  }
+  const lines = [already
+    ? (open ? '🟢 Topup **sudah buka**, status tidak diubah.' : '🔴 Topup **sudah tutup**, status tidak diubah.')
+    : (open ? '🟢 Topup **dibuka**, panel sudah diperbarui (tombol di website ikut berubah).' : '🔴 Topup **ditutup**, panel sudah diperbarui (tombol di website ikut berubah).')]
+  if (announce) lines.push(...await announceTopup(open))
+  await interaction.editReply(lines.join('\n'))
+  return autoDismiss(interaction, 15_000)
+}
+
+/** Kirim pengumuman buka/tutup: versi Indonesia ke ANNOUNCE_CHANNEL_IDS, versi Inggris ke ANNOUNCE_CHANNEL_IDS_EN */
+async function announceTopup(open) {
+  const kind = open ? 'open' : 'close'
+  const lastAll = await getSetting('topup_announce_last', {}) || {}
+  const files = !open ? [] : [
+    [PRICELIST_FILE, 'pricelist-robux-via-payouts.png'],
+    ...(usernameOpen ? [[PRICELIST_USERNAME_FILE, 'pricelist-robux-via-username.png']] : []),
+  ].filter(([f]) => existsSync(f)).map(([attachment, name]) => ({ attachment, name }))
+  const lines = []
+  const next = { ...lastAll }
+  for (const [lang, ids] of [['id', ANNOUNCE_CHANNEL_IDS], ['en', ANNOUNCE_CHANNEL_IDS_EN]]) {
+    if (!ids.length) continue
+    const key = lang === 'id' ? kind : `${kind}_en`
+    const { content, used } = announcement(kind, {
+      lang, ticket: `<#${TICKET_TOPUP_CHANNEL_ID}>`, testi: `<#${TESTIMONIAL_CHANNEL_ID}>`, discount: discountPct, username: usernameOpen, last: lastAll[key],
+    })
+    next[key] = used
+    for (const id of ids) {
+      try {
+        const ch = await client.channels.fetch(id)
+        await ch.send({ content, files, allowedMentions: { parse: ['everyone'] } })
+        lines.push(`✅ Pengumuman ${lang === 'en' ? 'English ' : ''}terkirim ke <#${id}>`)
+      } catch (err) {
+        lines.push(`⚠️ Gagal kirim ke <#${id}>: ${err.message}`)
+        console.error(`Pengumuman topup gagal ke ${id}:`, err.message)
+      }
+    }
+  }
+  await setSetting('topup_announce_last', next)
+  return lines
 }
 
 /** Perbarui panel di #ticket-topup sesuai status buka/tutup */
@@ -247,24 +433,26 @@ async function refreshPanel() {
   const channel = await client.channels.fetch(loc.channelId).catch(() => null)
   const msg = await channel?.messages.fetch(loc.messageId).catch(() => null)
   if (!msg) return console.warn('Panel topup tidak ditemukan. Jalankan /setup-tiket lagi.')
-  await msg.edit(panelMessage())
+  await msg.edit(withLang(null, () => panelMessage()))
 }
 
 function usernameButtons({ change = false } = {}) {
   return new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('ticket:username').setLabel(change ? 'Ganti username' : 'Masukkan username Roblox')
+    new ButtonBuilder().setCustomId('ticket:username').setLabel(change ? L('Ganti username', 'Change username') : L('Masukkan username', 'Enter username'))
       .setStyle(change ? ButtonStyle.Secondary : ButtonStyle.Primary).setEmoji(change ? '✏️' : '🎮'),
-    new ButtonBuilder().setCustomId('ticket:close').setLabel('Tutup tiket').setStyle(ButtonStyle.Danger).setEmoji('🔒'),
+    new ButtonBuilder().setCustomId('ticket:close').setLabel(L('Tutup tiket', 'Close ticket')).setStyle(ButtonStyle.Danger).setEmoji('🔒'),
   )
 }
 
 const fmtDate = (d) => d.toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' WIB'
 
-const PAYOUT_LABEL = {
+const payoutLabel = (status) => ({
   eligible: '✅ Eligible payout',
-  ineligible: '❌ Belum eligible payout',
-  unchecked: '⚠️ Belum bisa dicek otomatis',
-}
+  ineligible: `❌ ${L('Belum eligible payout', 'Not eligible for payout yet')}`,
+  unchecked: `⚠️ ${L('Belum bisa dicek otomatis', 'Cannot be checked automatically')}`,
+})[status]
+const checkedFooter = () => `${L('Dicek', 'Checked')} ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`
+const fmtDateEn = (d) => d.toLocaleString('en-GB', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' }) + ' WIB'
 const AUTO_CLOSE_SECONDS = 60
 
 /**
@@ -276,12 +464,15 @@ async function verificationMessage(user, via = 'payout') {
     const avatar = await headshot(user.id)
     const embed = new EmbedBuilder()
       .setColor(GREEN)
-      .setAuthor({ name: 'Cek akun Roblox · Via Username' })
+      .setAuthor({ name: `${L('Cek akun Roblox', 'Roblox account check')} · Via Username` })
       .setTitle(`${user.displayName} (@${user.name})`)
       .setURL(profileUrl(user.id))
-      .addFields({ name: 'User ID', value: String(user.id), inline: true }, { name: 'Metode', value: VIA_LABEL.username, inline: true })
-      .setDescription('✅ Akun ditemukan. Robux akan dikirim **langsung ke akun ini**, tanpa syarat join community.\nSilakan lanjut pilih jumlah Robux di bawah 👇')
-      .setFooter({ text: `Dicek ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB` })
+      .addFields({ name: 'User ID', value: String(user.id), inline: true }, { name: L('Metode', 'Method'), value: VIA_LABEL.username, inline: true })
+      .setDescription(biLines(
+        ['✅ Akun ditemukan. Robux akan dikirim **langsung ke akun ini**, tanpa syarat join community.', 'Silakan lanjut pilih jumlah Robux di bawah 👇'],
+        ['✅ Account found. Robux will be sent **directly to this account**, no community membership required.', 'Please choose the Robux amount below 👇'],
+      ))
+      .setFooter({ text: checkedFooter() })
     if (avatar) embed.setThumbnail(avatar)
     return { embeds: [embed], components: [usernameButtons({ change: true })], outcome: 'eligible', payout: null }
   }
@@ -291,47 +482,61 @@ async function verificationMessage(user, via = 'payout') {
 
   const embed = new EmbedBuilder()
     .setColor(outcome === 'eligible' ? GREEN : outcome === 'unchecked' ? GOLD : RED)
-    .setAuthor({ name: 'Cek akun Roblox · Via Payouts' })
+    .setAuthor({ name: `${L('Cek akun Roblox', 'Roblox account check')} · Via Payouts` })
     .setTitle(`${user.displayName} (@${user.name})`)
     .setURL(profileUrl(user.id))
     .addFields(
       { name: 'User ID', value: String(user.id), inline: true },
       { name: 'Community', value: group.name, inline: true },
-      { name: 'Member', value: membership ? `✅ Sudah member · role **${membership.role}**` : '❌ Belum join community', inline: false },
+      { name: 'Member', value: membership ? `✅ ${L('Sudah member', 'Member')} · role **${membership.role}**` : `❌ ${L('Belum join community', 'Not a community member yet')}`, inline: false },
     )
-    .setFooter({ text: `Dicek ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB` })
-  if (membership) embed.addFields({ name: 'Payout', value: PAYOUT_LABEL[payout.status], inline: false })
+    .setFooter({ text: checkedFooter() })
+  if (membership) embed.addFields({ name: 'Payout', value: payoutLabel(payout.status), inline: false })
   if (avatar) embed.setThumbnail(avatar)
 
   const rows = []
   if (outcome === 'not-member') {
-    embed.setDescription([
+    embed.setDescription(biLines([
       `Akun ini **belum join** community **${group.name}**.`,
-      '',
       '1. Buka community lewat tombol **Join community** di bawah lalu klik **Join**',
       '2. Setelah join, klik **Cek ulang**',
-    ].join('\n'))
+    ], [
+      `This account has **not joined** the **${group.name}** community yet.`,
+      '1. Open the community with the **Join community** button below, then click **Join**',
+      '2. After joining, click **Recheck**',
+    ]))
     rows.push(new ActionRowBuilder().addComponents(
       new ButtonBuilder().setLabel('Join community').setStyle(ButtonStyle.Link).setURL(GROUP_URL).setEmoji('🔗'),
-      new ButtonBuilder().setCustomId(`ticket:recheck:${user.id}`).setLabel('Cek ulang').setStyle(ButtonStyle.Primary).setEmoji('🔄'),
+      new ButtonBuilder().setCustomId(`ticket:recheck:${user.id}`).setLabel(L('Cek ulang', 'Recheck')).setStyle(ButtonStyle.Primary).setEmoji('🔄'),
     ))
     rows.push(usernameButtons({ change: true }))
   } else if (outcome === 'eligible') {
-    embed.setDescription('Akun kamu **eligible** untuk menerima payout dari community. Silakan lanjut pilih jumlah Robux di bawah 👇')
+    embed.setDescription(bi(
+      'Akun kamu **eligible** untuk menerima payout dari community. Silakan lanjut pilih jumlah Robux di bawah 👇',
+      'Your account is **eligible** to receive a community payout. Please choose the Robux amount below 👇',
+    ))
     rows.push(usernameButtons({ change: true }))
   } else if (outcome === 'ineligible') {
-    embed.setDescription([
+    embed.setDescription(biLines([
       'Mohon maaf 🙏 akun kamu **belum memenuhi syarat** untuk menerima payout Robux dari community.',
-      '',
       'Roblox mewajibkan akun sudah menjadi member community **minimal 14 hari** sebelum bisa menerima payout.',
       payout.eligibleAt
         ? `Kamu join pada **${fmtDate(payout.joinedAt)}**, jadi bisa topup mulai **${fmtDate(payout.eligibleAt)}**. Silakan buka tiket baru di tanggal itu ya!`
         : 'Silakan buka tiket baru setelah 14 hari sejak kamu join. Terima kasih atas pengertiannya!',
-      '',
       `Tiket ini akan ditutup otomatis dalam **${AUTO_CLOSE_SECONDS} detik**.`,
-    ].join('\n'))
+    ], [
+      'Sorry 🙏 your account is **not eligible yet** to receive a Robux payout from the community.',
+      'Roblox requires an account to be a community member for **at least 14 days** before it can receive payouts.',
+      payout.eligibleAt
+        ? `You joined on **${fmtDateEn(payout.joinedAt)}**, so you can top up starting **${fmtDateEn(payout.eligibleAt)}**. Please open a new ticket on that date!`
+        : 'Please open a new ticket 14 days after you joined. Thank you for understanding!',
+      `This ticket will be closed automatically in **${AUTO_CLOSE_SECONDS} seconds**.`,
+    ]))
   } else {
-    embed.setDescription('Akun kamu sudah member. Owner akan mengecek kelayakan payout secara manual, mohon tunggu ya.')
+    embed.setDescription(bi(
+      'Akun kamu sudah member. Owner akan mengecek kelayakan payout secara manual, mohon tunggu ya.',
+      'Your account is a member. The owner will check payout eligibility manually, please wait.',
+    ))
     rows.push(usernameButtons({ change: true }))
   }
   return { embeds: [embed], components: rows, outcome, payout }
@@ -346,11 +551,14 @@ async function afterCheck(channel, user, outcome, payout) {
   } else if (outcome === 'unchecked') {
     console.warn(`Cek payout gagal untuk ${user.name}:`, payout.reason)
     await channel.send({
-      content: `${ownerMentions()} buyer **${user.name}** sudah member. Cek eligible payout otomatis tidak tersedia, mohon **cek manual** di Roblox lalu pilih:`,
+      content: `${ownerMentions()} ` + bi(
+        `buyer **${user.name}** sudah member. Cek eligible payout otomatis tidak tersedia, mohon **cek manual** di Roblox lalu pilih:`,
+        `buyer **${user.name}** is a member. Automatic payout check is unavailable, please **check manually** on Roblox and choose:`,
+      ),
       allowedMentions: { users: OWNER_IDS },
       components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`order:approve:${user.id}:${user.name}`).setLabel('Eligible, lanjut pesan').setStyle(ButtonStyle.Success).setEmoji('✅'),
-        new ButtonBuilder().setCustomId('order:reject').setLabel('Tidak eligible, tutup tiket').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`order:approve:${user.id}:${user.name}`).setLabel(L('Eligible, lanjut', 'Eligible, continue')).setStyle(ButtonStyle.Success).setEmoji('✅'),
+        new ButtonBuilder().setCustomId('order:reject').setLabel(L('Tidak eligible, tutup', 'Not eligible, close')).setStyle(ButtonStyle.Danger),
       )],
     })
   } else if (outcome === 'ineligible') {
@@ -360,16 +568,40 @@ async function afterCheck(channel, user, outcome, payout) {
 }
 
 // ---------- Handler ----------
-client.on(Events.InteractionCreate, async (interaction) => {
+client.on(Events.InteractionCreate, (interaction) => withLang(ticketLang(interaction.channel), () => handleInteraction(interaction)))
+
+async function handleInteraction(interaction) {
   try {
     touchTicket(interaction.channel)
     if (interaction.isChatInputCommand() && interaction.commandName === 'testi') return await startTesti(interaction)
     if (interaction.customId?.startsWith('testi:')) return await handleTesti(interaction)
 
+    if (interaction.isChatInputCommand() && ['bukausn', 'tutupusn'].includes(interaction.commandName)) {
+      if (!isStaff(interaction.member) && !OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral(bi('Hanya owner/admin yang bisa memakai perintah ini.', 'Only owners/admins can use this command.')))
+      usernameOpen = interaction.commandName === 'bukausn'
+      await setSetting('topup_username_open', usernameOpen)
+      await refreshPanel()
+      await interaction.reply(ephemeral(usernameOpen ? '🟢 Topup **Via Username** dibuka. Panel sudah diperbarui.' : '🔴 Topup **Via Username** ditutup. Panel sudah diperbarui.'))
+      return autoDismiss(interaction, 8000)
+    }
+
+    if (interaction.isChatInputCommand() && ['opentopup', 'closetopup'].includes(interaction.commandName)) {
+      if (!isStaff(interaction.member) && !OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral('Hanya owner/admin yang bisa memakai perintah ini.'))
+      return await toggleTopup(interaction, interaction.commandName === 'opentopup')
+    }
+
+    if (interaction.isChatInputCommand() && ['diskon', 'stopdiskon'].includes(interaction.commandName)) {
+      if (!isStaff(interaction.member) && !OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral(bi('Hanya owner/admin yang bisa memakai perintah ini.', 'Only owners/admins can use this command.')))
+      const pct = interaction.commandName === 'diskon' ? cleanDiscount(interaction.options.getInteger('persen')) : 0
+      await setDiscount(pct)
+      await interaction.reply(ephemeral(discountReply(pct)))
+      return autoDismiss(interaction, 8000)
+    }
+
     if (interaction.isChatInputCommand() && interaction.commandName === 'setup-tiket') {
-      const panel = await interaction.channel.send(panelMessage())
+      const panel = await interaction.channel.send(withLang(null, () => panelMessage()))
       await setSetting('topup_panel', { channelId: panel.channelId, messageId: panel.id })
-      await interaction.reply(ephemeral(`Panel tiket topup sudah dipasang (status: ${topupOpen ? 'BUKA' : 'TUTUP'}).`))
+      await interaction.reply(ephemeral(bi(`Panel tiket topup sudah dipasang (status: ${topupOpen ? 'BUKA' : 'TUTUP'}).`, `Topup ticket panel installed (status: ${topupOpen ? 'OPEN' : 'CLOSED'}).`)))
       return autoDismiss(interaction, 5000)
     }
 
@@ -385,7 +617,7 @@ client.on(Events.InteractionCreate, async (interaction) => {
       if (action === 'recheck') return await recheck(interaction, arg)
       if (action === 'close') return await confirmClose(interaction)
       if (action === 'close-yes') return await closeTicket(interaction)
-      if (action === 'close-no') return interaction.update({ content: 'Batal menutup tiket.', components: [] })
+      if (action === 'close-no') return interaction.update({ content: bi('Batal menutup tiket.', 'Ticket closing cancelled.'), components: [] })
     }
 
     if (interaction.isModalSubmit() && interaction.customId.startsWith('ticket:start:')) {
@@ -397,14 +629,15 @@ client.on(Events.InteractionCreate, async (interaction) => {
   } catch (err) {
     console.error(err)
     const text = err.code === 50013
-      ? 'Bot tidak punya izin yang cukup. Admin: pastikan role bot punya izin **Manage Channels** & **Manage Roles**, dan posisinya di atas role staff.'
-      : `Terjadi kesalahan: ${err.message || err}`
+      ? bi('Bot tidak punya izin yang cukup. Admin: pastikan role bot punya izin **Manage Channels** & **Manage Roles**, dan posisinya di atas role staff.',
+        'The bot is missing permissions. Admin: make sure the bot role has **Manage Channels** & **Manage Roles** and is above the staff role.')
+      : bi(`Terjadi kesalahan: ${err.message || err}`, 'Something went wrong, please try again.')
     const msg = ephemeral(text)
     if (interaction.deferred && !interaction.replied) await interaction.editReply(text).catch(() => {})
     else if (interaction.replied) await interaction.followUp(msg).catch(() => {})
     else if (interaction.isRepliable()) await interaction.reply(msg).catch(() => {})
   }
-})
+}
 
 const findOpenTicket = (guild, userId) =>
   guild.channels.cache.find((ch) => ch?.type === ChannelType.GuildText && ticketOwnerId(ch) === userId)
@@ -413,7 +646,7 @@ const usernameInput = () => new ActionRowBuilder().addComponents(
   new TextInputBuilder()
     .setCustomId('username')
     .setLabel('Username Roblox (bukan display name)')
-    .setPlaceholder('contoh: lauserkd')
+    .setPlaceholder('contoh / e.g. lauserkd')
     .setStyle(TextInputStyle.Short)
     .setMinLength(3)
     .setMaxLength(20)
@@ -422,44 +655,77 @@ const usernameInput = () => new ActionRowBuilder().addComponents(
 
 /** Klik tombol topup di panel → langsung popup username (harus < 3 detik, jadi tanpa request lain) */
 async function startTicket(interaction, via) {
-  if (via === 'username' && !VIA_USERNAME_ENABLED) {
-    await interaction.reply(ephemeral('👤 Topup **Via Username** segera hadir. Untuk sementara silakan pakai **Via Payouts**.'))
+  if (via === 'username' && !usernameOpen) {
+    await interaction.reply(ephemeral(bi('👤 Topup **Via Username** sedang **tutup** (stock terbatas). Untuk sementara silakan pakai **Via Payouts**.',
+      '👤 Topup **Via Username** is **closed** (limited stock). Please use **Via Payouts** for now.')))
     return autoDismiss(interaction, 15_000)
   }
   if (!topupOpen) {
-    await interaction.reply(ephemeral('🔴 Maaf, layanan topup sedang **tutup**. Silakan coba lagi nanti ya.'))
+    await interaction.reply(ephemeral(bi('🔴 Maaf, layanan topup sedang **tutup**. Silakan coba lagi nanti ya.', '🔴 Sorry, the topup service is **closed** right now. Please try again later.')))
     return autoDismiss(interaction, 15_000)
   }
   const existing = findOpenTicket(interaction.guild, interaction.user.id)
   if (existing) {
-    await interaction.reply(ephemeral(`Kamu masih punya tiket yang terbuka: ${existing}`))
+    await interaction.reply(ephemeral(bi(`Kamu masih punya tiket yang terbuka: ${existing}`, `You still have an open ticket: ${existing}`)))
     return autoDismiss(interaction, 15_000)
   }
   const modal = new ModalBuilder().setCustomId(`ticket:start:${via}`).setTitle(`Topup ${VIA_LABEL[via]}`)
-  modal.addComponents(usernameInput())
+    .addLabelComponents(
+      new LabelBuilder()
+        .setLabel('Username Roblox')
+        .setDescription('Bukan display name / Not your display name')
+        .setTextInputComponent(new TextInputBuilder().setCustomId('username').setPlaceholder('contoh / e.g. lauserkd')
+          .setStyle(TextInputStyle.Short).setMinLength(3).setMaxLength(20).setRequired(true)),
+      new LabelBuilder()
+        .setLabel('Bahasa layanan / Service language')
+        .setDescription('Bahasa yang dipakai di tiket / Language used in your ticket')
+        .setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('lang').setPlaceholder('Pilih bahasa / Choose language')
+          .setRequired(true).setMinValues(1).setMaxValues(1)
+          .addOptions(
+            { label: 'Bahasa Indonesia', value: 'id', emoji: '🇮🇩' },
+            { label: 'English', value: 'en', emoji: '🇬🇧' },
+          )),
+    )
   return interaction.showModal(modal)
 }
 
-/** Popup dikirim → cek username → buat tiket → hasil cek muncul di tiket */
-async function createTicket(interaction, via) {
+/** Popup dikirim (username + bahasa) → cek username → buat tiket → hasil cek muncul di tiket */
+function createTicket(interaction, via) {
+  let picked = null
+  try { picked = interaction.fields.getStringSelectValues('lang')?.[0] } catch { /* popup lama tanpa pilihan bahasa */ }
+  const lang = picked === 'en' ? 'en' : 'id'
+  return withLang(lang, () => createTicketIn(interaction, via, lang))
+}
+
+async function createTicketIn(interaction, via, lang) {
+  if (via === 'username' && !usernameOpen) { // ditutup saat buyer masih mengisi popup
+    await interaction.reply(ephemeral(bi('👤 Maaf, topup **Via Username** baru saja **ditutup** (stock terbatas). Silakan pakai **Via Payouts**.',
+      '👤 Sorry, topup **Via Username** was just **closed** (limited stock). Please use **Via Payouts**.')))
+    return autoDismiss(interaction, 15_000)
+  }
   const { guild, user } = interaction
   const username = interaction.fields.getTextInputValue('username').trim().replace(/^@/, '')
   await interaction.deferReply({ flags: MessageFlags.Ephemeral })
   if (!isValidUsername(username)) {
-    await interaction.editReply('Username tidak valid. Gunakan 3–20 karakter: huruf, angka, atau garis bawah (_). Klik tombol topup lagi untuk mencoba.')
+    await interaction.editReply(bi('Username tidak valid. Gunakan 3–20 karakter: huruf, angka, atau garis bawah (_). Klik tombol topup lagi untuk mencoba.',
+      'Invalid username. Use 3–20 characters: letters, numbers, or underscore (_). Click the topup button again to retry.'))
     return autoDismiss(interaction, 20_000)
   }
   const roblox = await findUserByName(username)
   if (!roblox) {
     await interaction.editReply({
-      embeds: [new EmbedBuilder().setColor(RED).setTitle('Username tidak ditemukan')
-        .setDescription([
+      embeds: [new EmbedBuilder().setColor(RED).setTitle(L('Username tidak ditemukan', 'Username not found'))
+        .setDescription(biLines([
           `Akun Roblox **${username}** tidak ditemukan. Pastikan yang dimasukkan adalah **username**, bukan display name.`,
-          '',
           via === 'payout'
             ? 'Klik tombol topup lagi untuk mencoba. Belum join community **2Kuli Project**? Join lewat tombol di bawah.'
             : 'Klik tombol topup lagi untuk mencoba.',
-        ].join('\n'))],
+        ], [
+          `Roblox account **${username}** was not found. Make sure you entered the **username**, not the display name.`,
+          via === 'payout'
+            ? 'Click the topup button again to retry. Not in the **2Kuli Project** community yet? Join with the button below.'
+            : 'Click the topup button again to retry.',
+        ]))],
       // Tombol join community hanya relevan untuk Via Payouts
       components: via === 'payout' ? [new ActionRowBuilder().addComponents(
         new ButtonBuilder().setLabel('Join community 2Kuli Project').setStyle(ButtonStyle.Link).setURL(GROUP_URL).setEmoji('🔗'),
@@ -469,17 +735,22 @@ async function createTicket(interaction, via) {
   }
   const existing = findOpenTicket(guild, user.id)
   if (existing) {
-    await interaction.editReply(`Kamu masih punya tiket yang terbuka: ${existing}`)
+    await interaction.editReply(bi(`Kamu masih punya tiket yang terbuka: ${existing}`, `You still have an open ticket: ${existing}`))
     return autoDismiss(interaction, 15_000)
   }
 
+  await openTicketChannel(interaction, roblox, via, lang)
+}
+
+async function openTicketChannel(interaction, roblox, via, lang) {
+  const { guild, user } = interaction
   const parent = await ticketParent(guild)
   const name = `topup-${user.username}`.toLowerCase().replace(/[^a-z0-9-_]/g, '').slice(0, 90) || `topup-${user.id}`
   const channel = await guild.channels.create({
     name,
     type: ChannelType.GuildText,
     parent,
-    topic: `${TOPIC_PREFIX}${user.id} · via:${via}`,
+    topic: `${TOPIC_PREFIX}${user.id} · via:${via} · lang:${lang}`,
     permissionOverwrites: [
       { id: guild.roles.everyone.id, deny: [PermissionFlagsBits.ViewChannel] },
       { id: user.id, allow: MEMBER_PERMISSIONS },
@@ -487,13 +758,14 @@ async function createTicket(interaction, via) {
       ...STAFF_ROLES.map((id) => ({ id, allow: MEMBER_PERMISSIONS })),
     ],
   })
-  await interaction.editReply(`Tiket kamu sudah dibuat: ${channel} (pesan ini hilang otomatis)`)
+  await interaction.editReply(bi(`Tiket kamu sudah dibuat: ${channel} (pesan ini hilang otomatis)`, `Your ticket has been created: ${channel} (this message disappears automatically)`))
   autoDismiss(interaction, 15_000)
 
   await channel.send({
     content: `${user}`,
-    embeds: [new EmbedBuilder().setColor(GOLD).setTitle(`Tiket topup Robux · ${VIA_EMOJI[via]} ${VIA_LABEL[via]}`)
-      .setDescription(`Halo ${user}, terima kasih sudah order di **2Kuli**! Berikut hasil pengecekan akun Roblox kamu 👇`)],
+    embeds: [new EmbedBuilder().setColor(GOLD).setTitle(`${L('Tiket topup Robux', 'Robux topup ticket')} · ${VIA_EMOJI[via]} ${VIA_LABEL[via]}`)
+      .setDescription(bi(`Halo ${user}, terima kasih sudah order di **2Kuli**! Berikut hasil pengecekan akun Roblox kamu 👇`,
+        `Hi ${user}, thank you for ordering at **2Kuli**! Here is your Roblox account check 👇`))],
   })
   const { outcome, payout, ...msg } = await verificationMessage(roblox, via)
   await channel.send(msg)
@@ -512,19 +784,25 @@ async function ticketParent(guild) {
 /** Pesanan di tiket ini sudah dikunci (buyer sudah klik Payment)? */
 async function orderLocked(channel) {
   const msgs = await channel.messages.fetch({ limit: 50 }).catch(() => null)
-  return !!msgs?.some((m) => m.author.id === client.user.id && m.embeds?.[0]?.author?.name === 'Pesanan dikonfirmasi ✅')
+  return !!msgs?.some((m) => m.author.id === client.user.id && ORDER_LOCKED_MARKERS.some((x) => m.embeds?.[0]?.author?.name?.startsWith(x)))
 }
 
 /** Hapus tombol "Ganti username" dari pesan-pesan bot di tiket (dipanggil saat pesanan dikunci) */
-async function lockUsernameButtons(channel) {
+const lockUsernameButtons = (channel) =>
+  removeTicketButtons(channel, (id) => id === 'ticket:username' || id?.startsWith('ticket:recheck'))
+
+/** Hapus tombol "Tutup tiket" setelah buyer bayar, supaya tiket yang sudah dibayar tidak ditutup */
+const removeCloseButtons = (channel) => removeTicketButtons(channel, (id) => id === 'ticket:close')
+
+async function removeTicketButtons(channel, shouldRemove) {
   const msgs = await channel.messages.fetch({ limit: 50 }).catch(() => null)
   if (!msgs) return
   for (const m of msgs.values()) {
     if (m.author.id !== client.user.id) continue
     const rows = m.components || []
-    if (!rows.some((r) => r.components?.some((c) => c.customId === 'ticket:username'))) continue
+    if (!rows.some((r) => r.components?.some((c) => shouldRemove(c.customId)))) continue
     const kept = rows
-      .map((r) => r.components.filter((c) => c.customId !== 'ticket:username' && !c.customId?.startsWith('ticket:recheck')))
+      .map((r) => r.components.filter((c) => !shouldRemove(c.customId)))
       .filter((cs) => cs.length)
       .map((cs) => new ActionRowBuilder().addComponents(cs.map((c) => ButtonBuilder.from(c))))
     await m.edit({ components: kept }).catch(() => {})
@@ -533,10 +811,10 @@ async function lockUsernameButtons(channel) {
 
 async function askUsername(interaction) {
   if (await orderLocked(interaction.channel)) {
-    return interaction.reply(ephemeral('Pesanan di tiket ini sudah dikunci, username tidak bisa diganti lagi.'))
+    return interaction.reply(ephemeral(bi('Pesanan di tiket ini sudah dikunci, username tidak bisa diganti lagi.', 'The order in this ticket is locked, the username can no longer be changed.')))
   }
-  if (!canUseTicket(interaction)) return interaction.reply(ephemeral('Hanya pembuat tiket atau admin yang bisa melakukan ini.'))
-  const modal = new ModalBuilder().setCustomId('ticket:username-modal').setTitle('Username Roblox')
+  if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket atau admin yang bisa melakukan ini.', 'Only the ticket creator or an admin can do this.')))
+  const modal = new ModalBuilder().setCustomId('ticket:username-modal').setTitle(L('Username Roblox', 'Roblox username'))
   modal.addComponents(usernameInput())
   return interaction.showModal(modal)
 }
@@ -544,18 +822,20 @@ async function askUsername(interaction) {
 async function submitUsername(interaction) {
   const username = interaction.fields.getTextInputValue('username').trim().replace(/^@/, '')
   if (!isValidUsername(username)) {
-    return interaction.reply(ephemeral('Username tidak valid. Gunakan 3–20 karakter: huruf, angka, atau garis bawah (_).'))
+    return interaction.reply(ephemeral(bi('Username tidak valid. Gunakan 3–20 karakter: huruf, angka, atau garis bawah (_).', 'Invalid username. Use 3–20 characters: letters, numbers, or underscore (_).')))
   }
   await interaction.deferReply()
   const user = await findUserByName(username)
   if (!user) {
     return interaction.editReply({
-      embeds: [new EmbedBuilder().setColor(RED).setTitle('Username tidak ditemukan')
-        .setDescription([
+      embeds: [new EmbedBuilder().setColor(RED).setTitle(L('Username tidak ditemukan', 'Username not found'))
+        .setDescription(biLines([
           `Akun Roblox **${username}** tidak ditemukan. Pastikan yang dimasukkan adalah **username**, bukan display name.`,
-          '',
           'Belum join community **2Kuli Project**? Join dulu lewat tombol di bawah, lalu klik **Ganti username** untuk mencoba lagi.',
-        ].join('\n'))],
+        ], [
+          `Roblox account **${username}** was not found. Make sure you entered the **username**, not the display name.`,
+          'Not in the **2Kuli Project** community yet? Join with the button below, then click **Change username** to try again.',
+        ]))],
       components: [
         new ActionRowBuilder().addComponents(
           new ButtonBuilder().setLabel('Join community 2Kuli Project').setStyle(ButtonStyle.Link).setURL(GROUP_URL).setEmoji('🔗'),
@@ -570,34 +850,40 @@ async function submitUsername(interaction) {
 }
 
 async function recheck(interaction, robloxId) {
-  if (!canUseTicket(interaction)) return interaction.reply(ephemeral('Hanya pembuat tiket atau admin yang bisa melakukan ini.'))
+  if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket atau admin yang bisa melakukan ini.', 'Only the ticket creator or an admin can do this.')))
   await interaction.deferUpdate()
   const user = await findUserById(robloxId)
   const { outcome, payout, ...msg } = await verificationMessage(user, ticketVia(interaction.channel))
   await interaction.editReply(msg)
   if (outcome === 'not-member') {
-    await interaction.followUp(ephemeral('Masih belum terdeteksi sebagai member. Pastikan sudah klik **Join** di halaman community, lalu cek ulang beberapa detik lagi.'))
+    await interaction.followUp(ephemeral(bi('Masih belum terdeteksi sebagai member. Pastikan sudah klik **Join** di halaman community, lalu cek ulang beberapa detik lagi.',
+      'Still not detected as a member. Make sure you clicked **Join** on the community page, then recheck in a few seconds.')))
   } else {
     await afterCheck(interaction.channel, user, outcome, payout)
   }
 }
 
 async function confirmClose(interaction) {
-  if (!canUseTicket(interaction)) return interaction.reply(ephemeral('Hanya pembuat tiket atau admin yang bisa menutup tiket ini.'))
+  if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket atau admin yang bisa menutup tiket ini.', 'Only the ticket creator or an admin can close this ticket.')))
+  if (await ticketIsPaid(interaction.channel)) {
+    removeCloseButtons(interaction.channel).catch(() => {})
+    return interaction.reply(ephemeral(bi('🔒 Pembayaran sudah dikirim, tiket tidak bisa ditutup. Tiket akan tertutup otomatis setelah pesanan selesai.',
+      '🔒 Payment has been submitted, so this ticket cannot be closed. It will close automatically once the order is complete.')))
+  }
   return interaction.reply({
-    content: 'Yakin mau menutup tiket ini? Channel akan dihapus.',
+    content: bi('Yakin mau menutup tiket ini? Channel akan dihapus.', 'Are you sure you want to close this ticket? The channel will be deleted.'),
     components: [new ActionRowBuilder().addComponents(
-      new ButtonBuilder().setCustomId('ticket:close-yes').setLabel('Ya, tutup').setStyle(ButtonStyle.Danger),
-      new ButtonBuilder().setCustomId('ticket:close-no').setLabel('Batal').setStyle(ButtonStyle.Secondary),
+      new ButtonBuilder().setCustomId('ticket:close-yes').setLabel(L('Ya, tutup', 'Yes, close')).setStyle(ButtonStyle.Danger),
+      new ButtonBuilder().setCustomId('ticket:close-no').setLabel(L('Batal', 'Cancel')).setStyle(ButtonStyle.Secondary),
     )],
     flags: MessageFlags.Ephemeral,
   })
 }
 
 async function closeTicket(interaction) {
-  if (!canUseTicket(interaction) || !ticketOwnerId(interaction.channel)) return interaction.update({ content: 'Tidak bisa menutup channel ini.', components: [] })
-  await interaction.update({ content: 'Menutup tiket…', components: [] })
-  await interaction.channel.send(`🔒 Tiket ditutup oleh ${interaction.user}. Channel dihapus dalam 5 detik.`)
+  if (!canUseTicket(interaction) || !ticketOwnerId(interaction.channel)) return interaction.update({ content: bi('Tidak bisa menutup channel ini.', 'This channel cannot be closed.'), components: [] })
+  await interaction.update({ content: bi('Menutup tiket…', 'Closing ticket…'), components: [] })
+  await interaction.channel.send(bi(`🔒 Tiket ditutup oleh ${interaction.user}. Channel dihapus dalam 5 detik.`, `Ticket closed by ${interaction.user}. The channel will be deleted in 5 seconds.`))
   deleteChannelLater(interaction.channel, 5000, `Tiket ditutup oleh ${interaction.user.tag}`)
 }
 
@@ -611,7 +897,14 @@ const PRICES = {
     [450, 69750], [500, 77500], [1000, 155000], [1500, 232500], [2000, 310000], [3000, 465000], [4000, 620000],
     [5000, 775000], [7500, 1162500], [10000, 1550000], [20000, 3100000], [30000, 4650000], [40000, 6200000], [50000, 7750000]],
 }
-const priceOf = (robux, via = 'payout') => (PRICES[via] || PRICES.payout).find(([r]) => r === Number(robux))?.[1] ?? null
+const basePrice = (robux, via = 'payout') => (PRICES[via] || PRICES.payout).find(([r]) => r === Number(robux))?.[1] ?? null
+const discounted = (price, pct) => (price == null || !pct ? price : Math.round((price * (100 - pct)) / 100))
+/** Harga setelah diskon `pct` persen (dibulatkan ke rupiah terdekat) */
+const priceOf = (robux, via = 'payout', pct = 0) => discounted(basePrice(robux, via), pct)
+/** "~~Rp14.250~~ **Rp12.825**" kalau ada diskon */
+const priceText = (price, pct, bold = true) => (pct
+  ? `~~${rupiah(price)}~~ **${rupiah(discounted(price, pct))}**`
+  : bold ? `**${rupiah(price)}**` : rupiah(price))
 const rupiah = (n) => 'Rp' + n.toLocaleString('id-ID')
 const robuxText = (n) => `R$ ${n.toLocaleString('id-ID')}`
 
@@ -619,20 +912,22 @@ const robuxText = (n) => `R$ ${n.toLocaleString('id-ID')}`
 function orderSelectMessage(robloxId, robloxName, selected, via = 'payout') {
   const embed = new EmbedBuilder()
     .setColor(GOLD)
-    .setAuthor({ name: 'Langkah 1 · Pilih jumlah' })
-    .setTitle('Mau topup berapa Robux?')
+    .setAuthor({ name: L('Langkah 1 · Pilih jumlah', 'Step 1 · Choose amount') })
+    .setTitle(L('Mau topup berapa Robux?', 'How much Robux would you like?'))
     .setDescription([
-      `Akun tujuan: **${robloxName}**`,
-      `Metode: **${VIA_EMOJI[via]} ${VIA_LABEL[via]}**`,
-      ...(selected ? [`Pilihan sebelumnya: **${robuxText(selected)}** (boleh pilih lagi)`] : []),
+      `${L('Akun tujuan', 'Account')}: **${robloxName}**`,
+      `${L('Metode', 'Method')}: **${VIA_EMOJI[via]} ${VIA_LABEL[via]}**`,
+      ...(selected ? [`${L('Pilihan sebelumnya', 'Previous choice')}: **${robuxText(selected)}**`] : []),
+      ...(discountPct ? [`🏷️ ${L(`Sedang diskon **${discountPct}%**, harga di menu sudah termasuk diskon.`, `**${discountPct}% OFF** right now, menu prices already include the discount.`)}`] : []),
       '',
-      'Pilih jumlah Robux dari menu di bawah.',
+      bi('Pilih jumlah Robux dari menu di bawah.', 'Choose the Robux amount from the menu below.'),
     ].join('\n'))
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`order:select:${robloxId}:${robloxName}`)
-    .setPlaceholder('Pilih jumlah Robux…')
+    .setPlaceholder(L('Pilih jumlah Robux…', 'Choose Robux amount…'))
     .addOptions(PRICES[via].map(([n, price]) => ({
-      label: `${robuxText(n)} · ${rupiah(price)}`,
+      label: `${robuxText(n)} · ${rupiah(discounted(price, discountPct))}`,
+      ...(discountPct ? { description: `${L('Normal', 'Normally')} ${rupiah(price)} · -${discountPct}%` } : {}),
       value: String(n),
       emoji: '💎',
     })))
@@ -640,22 +935,24 @@ function orderSelectMessage(robloxId, robloxName, selected, via = 'payout') {
 }
 
 /** Step 2: konfirmasi pesanan */
-function orderConfirmMessage(robloxId, robloxName, robux, via = 'payout') {
+function orderConfirmMessage(robloxId, robloxName, robux, via = 'payout', pct = discountPct) {
   const embed = new EmbedBuilder()
     .setColor(GOLD)
-    .setAuthor({ name: 'Langkah 2 · Konfirmasi pesanan' })
-    .setTitle('Pastikan pesanan kamu sudah benar')
+    .setAuthor({ name: L('Langkah 2 · Konfirmasi pesanan', 'Step 2 · Confirm order') })
+    .setTitle(L('Pastikan pesanan kamu sudah benar', 'Make sure your order is correct'))
     .addFields(
-      { name: 'Akun Roblox', value: robloxName, inline: true },
-      { name: 'Jumlah', value: `**${robuxText(robux)}**`, inline: true },
-      { name: 'Total bayar', value: `**${rupiah(priceOf(robux, via))}**`, inline: true },
-      { name: 'Metode', value: `${VIA_EMOJI[via]} ${VIA_LABEL[via]}`, inline: true },
+      { name: L('Akun Roblox', 'Roblox account'), value: robloxName, inline: true },
+      { name: L('Jumlah', 'Amount'), value: `**${robuxText(robux)}**`, inline: true },
+      { name: L('Total bayar', 'Total'), value: priceText(basePrice(robux, via), pct), inline: true },
+      { name: L('Metode', 'Method'), value: `${VIA_EMOJI[via]} ${VIA_LABEL[via]}`, inline: true },
+      ...(pct ? [{ name: L('Diskon', 'Discount'), value: `🏷️ ${pct}%`, inline: true }] : []),
     )
-    .setDescription('Cek lagi jumlah Robux dan totalnya. Kalau sudah benar, klik **Payment** untuk lanjut ke pembayaran.')
+    .setDescription(bi('Cek lagi jumlah Robux dan totalnya. Kalau sudah benar, klik **Payment** untuk lanjut ke pembayaran.',
+      'Double-check the Robux amount and total. If everything is correct, click **Payment** to continue.'))
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`order:edit:${robloxId}:${robloxName}:${robux}`).setLabel('Edit pesanan').setStyle(ButtonStyle.Primary).setEmoji('✏️'),
+    new ButtonBuilder().setCustomId(`order:edit:${robloxId}:${robloxName}:${robux}`).setLabel(L('Edit pesanan', 'Edit order')).setStyle(ButtonStyle.Primary).setEmoji('✏️'),
     new ButtonBuilder().setCustomId(`order:pay:${robloxId}:${robloxName}:${robux}`).setLabel('Payment').setStyle(ButtonStyle.Success).setEmoji('💳'),
-    new ButtonBuilder().setCustomId('order:cancel').setLabel('Cancel pesanan').setStyle(ButtonStyle.Danger).setEmoji('✖️'),
+    new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
   return { embeds: [embed], components: [row] }
 }
@@ -664,7 +961,9 @@ async function handleOrder(interaction) {
   const [, action, robloxId, robloxName, robuxStr] = interaction.customId.split(':')
   const ownerOnly = ['approve', 'reject'].includes(action)
   if (ownerOnly ? !isStaff(interaction.member) && !OWNER_IDS.includes(interaction.user.id) : !canUseTicket(interaction)) {
-    return interaction.reply(ephemeral(ownerOnly ? 'Hanya owner yang bisa memilih ini.' : 'Hanya pembuat tiket yang bisa mengatur pesanan ini.'))
+    return interaction.reply(ephemeral(ownerOnly
+      ? bi('Hanya owner yang bisa memilih ini.', 'Only owners can choose this.')
+      : bi('Hanya pembuat tiket yang bisa mengatur pesanan ini.', 'Only the ticket creator can manage this order.')))
   }
 
   const via = ticketVia(interaction.channel)
@@ -677,30 +976,34 @@ async function handleOrder(interaction) {
   }
   if (action === 'pay') {
     const robux = Number(robuxStr)
-    const done = orderConfirmMessage(robloxId, robloxName, robux, via)
-    done.embeds[0].setColor(GREEN).setAuthor({ name: 'Pesanan dikonfirmasi ✅' }).setTitle(`${robuxText(robux)} · ${rupiah(priceOf(robux, via))}`)
-      .setDescription('Pesanan sudah dikunci.')
+    const pct = discountPct // diskon dikunci saat ini
+    const done = orderConfirmMessage(robloxId, robloxName, robux, via, pct)
+    done.embeds[0].setColor(GREEN).setAuthor({ name: L('Pesanan dikonfirmasi ✅', 'Order confirmed ✅') }).setTitle(`${robuxText(robux)} · ${rupiah(priceOf(robux, via, pct))}`)
+      .setDescription(bi('Pesanan sudah dikunci.', 'The order is locked.'))
     await interaction.update({ embeds: done.embeds, components: [] })
+    const topic = (interaction.channel.topic || '').replace(/ · disc:\d+/, '')
+    await interaction.channel.setTopic(`${topic} · disc:${pct}`).catch((e) => console.error('Gagal mengunci diskon di topic:', e.message))
     await lockUsernameButtons(interaction.channel)
-    return interaction.channel.send(paymentMessage(robloxId, robloxName, robux, via))
+    return interaction.channel.send(paymentMessage(robloxId, robloxName, robux, via, pct))
   }
   if (action === 'cancel') {
     return interaction.reply({
-      content: 'Yakin mau membatalkan pesanan? Tiket akan ditutup.',
+      content: bi('Yakin mau membatalkan pesanan? Tiket akan ditutup.', 'Are you sure you want to cancel the order? The ticket will be closed.'),
       components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId('ticket:close-yes').setLabel('Ya, batalkan & tutup').setStyle(ButtonStyle.Danger),
-        new ButtonBuilder().setCustomId('ticket:close-no').setLabel('Tidak jadi').setStyle(ButtonStyle.Secondary),
+        new ButtonBuilder().setCustomId('ticket:close-yes').setLabel(L('Ya, batalkan', 'Yes, cancel')).setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId('ticket:close-no').setLabel(L('Tidak jadi', 'Keep order')).setStyle(ButtonStyle.Secondary),
       )],
       flags: MessageFlags.Ephemeral,
     })
   }
   if (action === 'approve') {
-    await interaction.update({ content: `✅ Dicek manual oleh ${interaction.user}: eligible.`, components: [] })
+    await interaction.update({ content: bi(`✅ Dicek manual oleh ${interaction.user}: eligible.`, `✅ Checked manually by ${interaction.user}: eligible.`), components: [] })
     return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via))
   }
   if (action === 'reject') {
-    await interaction.update({ content: `❌ Dicek manual oleh ${interaction.user}: tidak eligible.`, components: [] })
-    await interaction.channel.send('Mohon maaf 🙏 akun kamu **belum memenuhi syarat** menerima payout dari community (minimal 14 hari menjadi member). Silakan buka tiket baru nanti. Tiket ditutup dalam 60 detik.')
+    await interaction.update({ content: bi(`❌ Dicek manual oleh ${interaction.user}: tidak eligible.`, `❌ Checked manually by ${interaction.user}: not eligible.`), components: [] })
+    await interaction.channel.send(bi('Mohon maaf 🙏 akun kamu **belum memenuhi syarat** menerima payout dari community (minimal 14 hari menjadi member). Silakan buka tiket baru nanti. Tiket ditutup dalam 60 detik.',
+      'Sorry 🙏 your account is **not eligible yet** to receive a community payout (must be a member for at least 14 days). Please open a new ticket later. This ticket closes in 60 seconds.'))
     deleteChannelLater(interaction.channel, AUTO_CLOSE_SECONDS * 1000, 'Buyer tidak eligible (cek manual)')
   }
 }
@@ -715,38 +1018,42 @@ const BANK = {
   number: process.env.BANK_ACCOUNT_NUMBER || '',
   holder: process.env.BANK_ACCOUNT_NAME || '',
 }
-const METHOD_LABEL = { bank: 'Transfer bank', qris: 'QRIS' }
+const METHOD_LABEL = { bank: 'Transfer bank', qris: 'QRIS' } // dipakai juga di catatan dashboard
+const methodLabel = (method) => (method === 'bank' ? L('Transfer bank', 'Bank transfer') : METHOD_LABEL[method] || method)
 
 /** Step 3a: pilih metode pembayaran */
-function paymentMessage(robloxId, robloxName, robux, via = 'payout') {
+function paymentMessage(robloxId, robloxName, robux, via = 'payout', pct = 0) {
   const ids = `${robloxId}:${robloxName}:${robux}`
   const embed = new EmbedBuilder()
     .setColor(GOLD)
-    .setAuthor({ name: 'Langkah 3 · Pilih metode pembayaran' })
-    .setTitle(`Total bayar: ${rupiah(priceOf(robux, via))}`)
-    .setDescription([
+    .setAuthor({ name: L('Langkah 3 · Pilih metode pembayaran', 'Step 3 · Choose payment method') })
+    .setTitle(`${L('Total bayar', 'Total')}: ${rupiah(priceOf(robux, via, pct))}${pct ? ` (${L('diskon', 'discount')} ${pct}%)` : ''}`)
+    .setDescription(biLines([
       `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
-      '',
-      'Pilih metode pembayaran di bawah.',
-      QRIS_ENABLED ? '' : '*QRIS belum tersedia untuk saat ini.*',
-    ].join('\n'))
+      'Pilih metode pembayaran di bawah. Mau lihat harga dalam mata uang lain? Klik tombol mata uang.',
+      ...(QRIS_ENABLED ? [] : ['QRIS belum tersedia untuk saat ini.']),
+    ], [
+      `Order: **${robuxText(robux)}** for account **${robloxName}**`,
+      'Choose a payment method below. Want to see the price in another currency? Click a currency button.',
+      ...(QRIS_ENABLED ? [] : ['QRIS is not available at the moment.']),
+    ]))
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`pay:bank:${ids}`).setLabel('Transfer bank').setStyle(ButtonStyle.Primary).setEmoji('🏦'),
-    new ButtonBuilder().setCustomId(`pay:qris:${ids}`).setLabel(QRIS_ENABLED ? 'QRIS' : 'QRIS (segera hadir)').setStyle(ButtonStyle.Primary).setEmoji('📱')
+    new ButtonBuilder().setCustomId(`pay:bank:${ids}`).setLabel(L('Transfer bank', 'Bank transfer')).setStyle(ButtonStyle.Primary).setEmoji('🏦'),
+    new ButtonBuilder().setCustomId(`pay:qris:${ids}`).setLabel(QRIS_ENABLED ? 'QRIS' : L('QRIS (segera hadir)', 'QRIS (coming soon)')).setStyle(ButtonStyle.Primary).setEmoji('📱')
       .setDisabled(!QRIS_ENABLED),
-    new ButtonBuilder().setCustomId('order:cancel').setLabel('Cancel pesanan').setStyle(ButtonStyle.Danger).setEmoji('✖️'),
+    new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
-  return { embeds: [embed], components: [row, currencyRow(priceOf(robux, via))], files: [], attachments: [] }
+  return { embeds: [embed], components: [row, currencyRow(priceOf(robux, via, pct))], files: [], attachments: [] }
 }
 
 /** Step 3b: detail pembayaran sesuai metode */
-function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout') {
+function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout', pct = 0) {
   const ids = `${robloxId}:${robloxName}:${robux}`
-  const total = rupiah(priceOf(robux, via))
+  const total = rupiah(priceOf(robux, via, pct))
   const embed = new EmbedBuilder()
     .setColor(GOLD)
-    .setAuthor({ name: `Langkah 3 · Pembayaran via ${METHOD_LABEL[method]}` })
-    .setTitle(`Total bayar: ${total}`)
+    .setAuthor({ name: `${L('Langkah 3 · Pembayaran', 'Step 3 · Payment')} · ${methodLabel(method)}` })
+    .setTitle(`${L('Total bayar', 'Total')}: ${total}${pct ? ` (${L('diskon', 'discount')} ${pct}%)` : ''}`)
   let files = []
 
   if (method === 'bank') {
@@ -755,26 +1062,34 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
     if (ready) {
       embed.addFields(
         { name: 'Bank', value: BANK.name, inline: true },
-        { name: 'No. rekening', value: `\`${BANK.number}\``, inline: true },
-        { name: 'Atas nama', value: BANK.holder, inline: true },
+        { name: L('No. rekening', 'Account number'), value: `\`${BANK.number}\``, inline: true },
+        { name: L('Atas nama', 'Account name'), value: BANK.holder, inline: true },
       )
     }
-    embed.setDescription([
+    embed.setDescription(biLines([
       `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
-      '',
       ready ? `1. Transfer **tepat ${total}** ke rekening di bawah` : '1. Owner akan mengirim detail rekening di channel ini',
       '2. **Kirim screenshot bukti transfer** di channel ini',
       '3. Klik tombol **Sudah bayar**',
-    ].join('\n'))
+    ], [
+      `Order: **${robuxText(robux)}** for account **${robloxName}**`,
+      ready ? `1. Transfer **exactly ${total}** to the account below` : '1. The owner will send the bank details in this channel',
+      '2. **Send a screenshot of your transfer receipt** in this channel',
+      '3. Click **I have paid**',
+    ]))
   } else {
     const hasQris = existsSync(QRIS_FILE)
-    embed.setDescription([
+    embed.setDescription(biLines([
       `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
-      '',
       hasQris ? `1. Scan **QRIS** di bawah dan bayar **tepat ${total}**` : '1. Owner akan mengirim QRIS di channel ini',
       '2. **Kirim screenshot bukti pembayaran** di channel ini',
       '3. Klik tombol **Sudah bayar**',
-    ].join('\n'))
+    ], [
+      `Order: **${robuxText(robux)}** for account **${robloxName}**`,
+      hasQris ? `1. Scan the **QRIS** below and pay **exactly ${total}**` : '1. The owner will send the QRIS in this channel',
+      '2. **Send a screenshot of your payment receipt** in this channel',
+      '3. Click **I have paid**',
+    ]))
     if (hasQris) {
       const qrisName = `qris${extname(QRIS_FILE) || '.png'}`
       embed.setImage(`attachment://${qrisName}`)
@@ -783,11 +1098,11 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
   }
 
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`pay:done:${ids}:${method}`).setLabel('Sudah bayar').setStyle(ButtonStyle.Success).setEmoji('✅'),
-    new ButtonBuilder().setCustomId(`pay:choose:${ids}`).setLabel('Ganti metode').setStyle(ButtonStyle.Secondary).setEmoji('🔁'),
-    new ButtonBuilder().setCustomId('order:cancel').setLabel('Cancel pesanan').setStyle(ButtonStyle.Danger).setEmoji('✖️'),
+    new ButtonBuilder().setCustomId(`pay:done:${ids}:${method}`).setLabel(L('Sudah bayar', 'I have paid')).setStyle(ButtonStyle.Success).setEmoji('✅'),
+    new ButtonBuilder().setCustomId(`pay:choose:${ids}`).setLabel(L('Ganti metode', 'Change method')).setStyle(ButtonStyle.Secondary).setEmoji('🔁'),
+    new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
-  return { embeds: [embed], components: [row, currencyRow(priceOf(robux, via))], files, attachments: [] }
+  return { embeds: [embed], components: [row, currencyRow(priceOf(robux, via, pct))], files, attachments: [] }
 }
 
 /** Tombol konversi harga ke 5 mata uang (kurs live) */
@@ -800,20 +1115,21 @@ async function handleCurrency(interaction) {
   const [, code, idrStr] = interaction.customId.split(':')
   const idr = Number(idrStr)
   const c = CURRENCIES[code]
-  if (!c || !idr) return interaction.reply(ephemeral('Mata uang tidak dikenal.'))
+  if (!c || !idr) return interaction.reply(ephemeral(bi('Mata uang tidak dikenal.', 'Unknown currency.')))
   await interaction.deferReply({ flags: MessageFlags.Ephemeral })
   try {
     const fx = await convertIdr(idr, code)
     const embed = new EmbedBuilder()
       .setColor(GOLD)
-      .setAuthor({ name: `${c.flag} Konversi ke ${c.name}` })
+      .setAuthor({ name: `${c.flag} ${L(`Konversi ke ${c.name}`, `Converted to ${c.nameEn}`)}` })
       .setTitle(`${rupiah(idr)} ≈ ${formatMoney(fx.amount, code)}`)
       .addFields(
-        { name: 'Kurs', value: `1 ${code} = ${rupiah(Math.round(fx.idrPerUnit))}`, inline: true },
-        { name: 'Negara', value: c.country, inline: true },
+        { name: L('Kurs', 'Rate'), value: `1 ${code} = ${rupiah(Math.round(fx.idrPerUnit))}`, inline: true },
+        { name: L('Negara', 'Country'), value: curLang() === 'both' && c.country !== c.countryEn ? `${c.country} / ${c.countryEn}` : L(c.country, c.countryEn), inline: true },
       )
-      .setDescription('Pembayaran tetap dalam **Rupiah** sesuai total di atas. Angka ini hanya perkiraan, bisa beda sedikit dengan kurs bank / e-wallet kamu.')
-      .setFooter({ text: `Kurs live · ${fx.source}` })
+      .setDescription(bi('Pembayaran tetap dalam **Rupiah** sesuai total di atas. Angka ini hanya perkiraan, bisa beda sedikit dengan kurs bank / e-wallet kamu.',
+        'Payment is still made in **Rupiah (IDR)** as shown in the total above. This is only an estimate and may differ slightly from your bank / e-wallet rate.'))
+      .setFooter({ text: `${L('Kurs live', 'Live rate')} · ${fx.source}` })
       .setTimestamp(fx.updatedAt)
     await interaction.editReply({ embeds: [embed] })
   } catch (err) {
@@ -846,53 +1162,60 @@ async function handlePayment(interaction) {
   const method = (action === 'done' ? p5 : p6) || 'bank'
   const robux = Number(robuxStr)
   const via = ticketVia(interaction.channel)
-  const amount = priceOf(robux, via)
+  const pct = lockedDiscount(interaction.channel)
+  const amount = priceOf(robux, via, pct)
   const buyerId = ticketOwnerId(interaction.channel)
 
   // Buyer memilih / mengganti metode pembayaran
   if (['bank', 'qris', 'choose'].includes(action)) {
-    if (!canUseTicket(interaction)) return interaction.reply(ephemeral('Hanya pembuat tiket yang bisa memilih metode pembayaran.'))
-    if (action === 'qris' && !QRIS_ENABLED) return interaction.reply(ephemeral('QRIS belum tersedia, silakan pakai transfer bank.'))
-    if (action === 'choose') return interaction.update(paymentMessage(robloxId, robloxName, robux, via))
-    return interaction.update(paymentDetailMessage(action, robloxId, robloxName, robux, via))
+    if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket yang bisa memilih metode pembayaran.', 'Only the ticket creator can choose the payment method.')))
+    if (action === 'qris' && !QRIS_ENABLED) return interaction.reply(ephemeral(bi('QRIS belum tersedia, silakan pakai transfer bank.', 'QRIS is not available yet, please use bank transfer.')))
+    if (action === 'choose') return interaction.update(paymentMessage(robloxId, robloxName, robux, via, pct))
+    return interaction.update(paymentDetailMessage(action, robloxId, robloxName, robux, via, pct))
   }
 
   // Buyer klik "Sudah bayar"
   if (action === 'done') {
-    if (!canUseTicket(interaction)) return interaction.reply(ephemeral('Hanya pembuat tiket yang bisa melakukan ini.'))
+    if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket yang bisa melakukan ini.', 'Only the ticket creator can do this.')))
     const proof = await findProof(interaction.channel, buyerId)
     if (!proof) {
-      await interaction.reply(ephemeral('📸 Kirim dulu **screenshot bukti transfer** di channel ini (upload gambar), lalu klik **Sudah bayar** lagi.'))
+      await interaction.reply(ephemeral(bi('📸 Kirim dulu **screenshot bukti transfer** di channel ini (upload gambar), lalu klik **Sudah bayar** lagi.',
+        '📸 Please send a **screenshot of your payment receipt** in this channel first (upload an image), then click **I have paid** again.')))
       return autoDismiss(interaction, 20_000)
     }
     await interaction.update({ components: [] })
+    paidTickets.add(interaction.channel.id)
+    removeCloseButtons(interaction.channel).catch(() => {})
     const embed = new EmbedBuilder()
       .setColor(GOLD)
-      .setAuthor({ name: 'Menunggu konfirmasi pembayaran' })
+      .setAuthor({ name: L('Menunggu konfirmasi pembayaran', 'Waiting for payment confirmation') })
       .setTitle(`${robuxText(robux)} · ${rupiah(amount)}`)
       .addFields(
-        { name: 'Akun Roblox', value: robloxName, inline: true },
+        { name: L('Akun Roblox', 'Roblox account'), value: robloxName, inline: true },
         { name: 'Buyer', value: `<@${buyerId}>`, inline: true },
-        { name: 'Metode', value: METHOD_LABEL[method] || method, inline: true },
-        { name: 'Bukti', value: `[Lihat screenshot](${proof.message.url})`, inline: true },
+        { name: L('Metode', 'Method'), value: methodLabel(method), inline: true },
+        { name: L('Bukti', 'Proof'), value: `[${L('Lihat screenshot', 'View screenshot')}](${proof.message.url})`, inline: true },
       )
       .setImage(proof.attachment.url)
-      .setDescription('Buyer sudah melakukan pembayaran. Cek mutasi rekening, lalu konfirmasi.\n*Hanya Thalvior yang bisa mengonfirmasi.*')
+      .setDescription(biLines(
+        ['Buyer sudah melakukan pembayaran. Cek mutasi rekening, lalu konfirmasi.', 'Hanya Thalvior yang bisa mengonfirmasi.'],
+        ['The buyer has made the payment. Check the account statement, then confirm.', 'Only Thalvior can confirm.'],
+      ))
     const ids = `${robloxId}:${robloxName}:${robux}:${proof.message.id}:${method}`
     return interaction.channel.send({
-      content: `${ownerMentions()} buyer **${robloxName}** sudah bayar **${rupiah(amount)}**. Mohon dicek ya.`,
+      content: `${ownerMentions()} ` + bi(`buyer **${robloxName}** sudah bayar **${rupiah(amount)}**. Mohon dicek ya.`, `buyer **${robloxName}** has paid **${rupiah(amount)}**. Please check.`),
       allowedMentions: { users: OWNER_IDS },
       embeds: [embed],
       components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`pay:confirm:${ids}`).setLabel('Konfirmasi pembayaran').setStyle(ButtonStyle.Success).setEmoji('💰'),
-        new ButtonBuilder().setCustomId(`pay:reject:${ids}`).setLabel('Pembayaran tidak valid').setStyle(ButtonStyle.Danger),
+        new ButtonBuilder().setCustomId(`pay:confirm:${ids}`).setLabel(L('Konfirmasi pembayaran', 'Confirm payment')).setStyle(ButtonStyle.Success).setEmoji('💰'),
+        new ButtonBuilder().setCustomId(`pay:reject:${ids}`).setLabel(L('Pembayaran tidak valid', 'Invalid payment')).setStyle(ButtonStyle.Danger),
       )],
     })
   }
 
   // Konfirmasi / tolak: hanya thalviorr
   if (!PAYMENT_VERIFIER_IDS.includes(interaction.user.id)) {
-    return interaction.reply(ephemeral('🔒 Hanya Thalvior yang bisa mengonfirmasi pembayaran.'))
+    return interaction.reply(ephemeral(bi('🔒 Hanya Thalvior yang bisa mengonfirmasi pembayaran.', '🔒 Only Thalvior can confirm payments.')))
   }
 
   if (action === 'confirm') {
@@ -910,31 +1233,36 @@ async function handlePayment(interaction) {
         robux,
         amount,
         via,
-        notes: `${VIA_LABEL[via]} · ${METHOD_LABEL[method] || 'Transfer'} · Tiket Discord #${interaction.channel.name}${buyer ? ` · ${buyer.username}` : ''}`,
+        notes: `${VIA_LABEL[via]} · ${METHOD_LABEL[method] || 'Transfer'}${pct ? ` · Diskon ${pct}% (normal ${rupiah(basePrice(robux, via))})` : ''} · Tiket Discord #${interaction.channel.name}${buyer ? ` · ${buyer.username}` : ''}`,
         proof: proof ? { url: proof.attachment.url, contentType: proof.attachment.contentType } : null,
       })
     } catch (e) {
       console.error('Gagal mencatat transaksi:', e)
-      return interaction.followUp(ephemeral(`❌ Gagal mencatat ke dashboard: ${e.message}\nPembayaran BELUM dikonfirmasi, coba klik lagi.`))
+      return interaction.followUp(ephemeral(bi(`❌ Gagal mencatat ke dashboard: ${e.message}\nPembayaran BELUM dikonfirmasi, coba klik lagi.`, 'Failed to record on the dashboard. The payment is NOT confirmed yet, please click again.')))
     }
 
     const done = EmbedBuilder.from(interaction.message.embeds[0])
       .setColor(GREEN)
-      .setAuthor({ name: 'Pembayaran dikonfirmasi ✅' })
-      .setDescription(`Dikonfirmasi oleh ${interaction.user} · ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB\n` +
-        (result.duplicate ? 'Transaksi ini sudah tercatat sebelumnya di dashboard.' : `Tercatat otomatis di dashboard website${result.proofSaved ? ' (dengan foto bukti)' : ' (foto bukti gagal disimpan)'}.`))
+      .setAuthor({ name: L('Pembayaran dikonfirmasi ✅', 'Payment confirmed ✅') })
+      .setDescription(`${L('Dikonfirmasi oleh', 'Confirmed by')} ${interaction.user} · ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB\n` +
+        (result.duplicate
+          ? bi('Transaksi ini sudah tercatat sebelumnya di dashboard.', 'This transaction was already recorded on the dashboard.')
+          : bi(`Tercatat otomatis di dashboard website${result.proofSaved ? ' (dengan foto bukti)' : ' (foto bukti gagal disimpan)'}.`,
+            `Recorded automatically on the website dashboard${result.proofSaved ? ' (with proof image)' : ' (proof image failed to save)'}.`)))
     await interaction.editReply({ embeds: [done], components: [], content: '' })
 
     // Untuk buyer
     await interaction.channel.send({
       content: `<@${buyerId}>`,
-      embeds: [new EmbedBuilder().setColor(GREEN).setAuthor({ name: 'Langkah 4 · Pesanan diterima' })
-        .setTitle('Pesanan kamu sudah diterima 🎉')
-        .setDescription([
+      embeds: [new EmbedBuilder().setColor(GREEN).setAuthor({ name: L('Langkah 4 · Pesanan diterima', 'Step 4 · Order received') })
+        .setTitle(L('Pesanan kamu sudah diterima 🎉', 'Your order has been received 🎉'))
+        .setDescription(biLines([
           `Pesanan **${robuxText(robux)}** untuk akun **${robloxName}** sudah diterima dan akan segera diproses oleh ${ownerMentions()}.`,
-          '',
           'Terima kasih atas pembeliannya, mohon ditunggu prosesnya ya!',
-        ].join('\n'))],
+        ], [
+          `Your order of **${robuxText(robux)}** for account **${robloxName}** has been received and will be processed shortly by ${ownerMentions()}.`,
+          'Thank you for your purchase, please wait while we process it!',
+        ]))],
     })
 
     // Untuk owner: tombol Proses (terhubung ke ceklis "Diproses" di dashboard)
@@ -950,16 +1278,17 @@ async function handlePayment(interaction) {
   if (action === 'reject') {
     const rejected = EmbedBuilder.from(interaction.message.embeds[0])
       .setColor(RED)
-      .setAuthor({ name: 'Pembayaran tidak valid ❌' })
-      .setDescription(`Ditolak oleh ${interaction.user} · ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`)
+      .setAuthor({ name: L('Pembayaran tidak valid ❌', 'Invalid payment ❌') })
+      .setDescription(`${L('Ditolak oleh', 'Rejected by')} ${interaction.user} · ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`)
     await interaction.update({ embeds: [rejected], components: [], content: '' })
     return interaction.channel.send({
       content: `<@${buyerId}>`,
-      embeds: [new EmbedBuilder().setColor(RED).setTitle('Pembayaran belum terverifikasi')
-        .setDescription(`Mohon maaf, pembayaran kamu belum bisa kami verifikasi. Pastikan nominal transfer **${rupiah(amount)}** sudah benar, kirim ulang screenshot bukti yang jelas, lalu klik **Sudah bayar** lagi.`)],
+      embeds: [new EmbedBuilder().setColor(RED).setTitle(L('Pembayaran belum terverifikasi', 'Payment not verified'))
+        .setDescription(bi(`Mohon maaf, pembayaran kamu belum bisa kami verifikasi. Pastikan nominal transfer **${rupiah(amount)}** sudah benar, kirim ulang screenshot bukti yang jelas, lalu klik **Sudah bayar** lagi.`,
+          `Sorry, we could not verify your payment yet. Make sure the amount paid is exactly **${rupiah(amount)}**, send a clear screenshot of your receipt again, then click **I have paid** again.`))],
       components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`pay:done:${robloxId}:${robloxName}:${robux}:${method}`).setLabel('Sudah bayar').setStyle(ButtonStyle.Success).setEmoji('✅'),
-        new ButtonBuilder().setCustomId('order:cancel').setLabel('Cancel pesanan').setStyle(ButtonStyle.Danger).setEmoji('✖️'),
+        new ButtonBuilder().setCustomId(`pay:done:${robloxId}:${robloxName}:${robux}:${method}`).setLabel(L('Sudah bayar', 'I have paid')).setStyle(ButtonStyle.Success).setEmoji('✅'),
+        new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
       )],
     })
   }
@@ -968,19 +1297,28 @@ async function handlePayment(interaction) {
 // ---------- Proses pesanan (owner) ----------
 const fmtTime = (iso) => new Date(iso).toLocaleString('id-ID', { timeZone: 'Asia/Jakarta', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) + ' WIB'
 
+const processedLabel = (name) => L(`Diproses oleh ${name}`, `Processed by ${name}`).slice(0, 80)
+
 /** Pesan untuk owner. processed: null | { name, at, discordId? } */
 function processMessage(tx, robloxName, robux, processed, via = 'payout') {
   const embed = new EmbedBuilder()
     .setColor(processed ? GREEN : GOLD)
-    .setAuthor({ name: 'Untuk owner · Proses pesanan' })
+    .setAuthor({ name: L('Untuk owner · Proses pesanan', 'For owners · Process order') })
     .setTitle(`${robuxText(robux)} → ${robloxName}`)
     .setDescription(processed
-      ? `✅ **Diproses oleh ${processed.name}**${processed.discordId ? ` (<@${processed.discordId}>)` : ''}${processed.at ? ` · ${fmtTime(processed.at)}` : ''}\nCeklis *Diproses* di dashboard sudah tercentang.`
-      : `Kirim Robux ${via === 'username' ? 'langsung ke akun buyer (via username, akun Premium)' : 'lewat payout community'}, lalu klik **Proses**.\nYang pertama klik akan tercatat sebagai pemroses di dashboard (ceklis *Diproses*).\n\n${ownerMentions()}`)
+      ? `✅ **${L('Diproses oleh', 'Processed by')} ${processed.name}**${processed.discordId ? ` (<@${processed.discordId}>)` : ''}${processed.at ? ` · ${fmtTime(processed.at)}` : ''}\n` +
+        bi('Ceklis Diproses di dashboard sudah tercentang.', 'The Processed checkbox on the dashboard is ticked.')
+      : biLines([
+        `Kirim Robux ${via === 'username' ? 'langsung ke akun buyer (via username, akun Premium)' : 'lewat payout community'}, lalu klik **Proses**.`,
+        'Yang pertama klik akan tercatat sebagai pemroses di dashboard (ceklis Diproses).',
+      ], [
+        `Send the Robux ${via === 'username' ? 'directly to the buyer account (via username, Premium account)' : 'through the community payout'}, then click **Process**.`,
+        'Whoever clicks first is recorded as the processor on the dashboard (Processed checkbox).',
+      ]) + `\n\n${ownerMentions()}`)
   const button = new ButtonBuilder()
     .setCustomId(`proc:${tx.id}:${robloxName}:${robux}`)
     .setStyle(processed ? ButtonStyle.Secondary : ButtonStyle.Success)
-    .setLabel(processed ? `Diproses oleh ${processed.name}` : 'Proses')
+    .setLabel(processed ? processedLabel(processed.name) : L('Proses', 'Process'))
     .setEmoji(processed ? '🔒' : '⚙️')
     .setDisabled(!!processed)
   return {
@@ -1003,10 +1341,14 @@ async function syncProcessButton(tx) {
     m.components?.[0]?.components?.[0]?.customId?.startsWith(`proc:${tx.id}:`))
   if (!msg) return
 
+  return withLang(ticketLang(channel), () => applyProcessSync(tx, channel, msg))
+}
+
+async function applyProcessSync(tx, channel, msg) {
   const button = msg.components[0].components[0]
   const [, , robloxName, robuxStr] = button.customId.split(':')
   const name = tx.processed ? (await dashboardNameById(tx.processed_by)) || 'owner' : null
-  const wanted = tx.processed ? `Diproses oleh ${name}` : 'Proses'
+  const wanted = tx.processed ? processedLabel(name) : L('Proses', 'Process')
   if (button.label === wanted && button.disabled === !!tx.processed) return // sudah sesuai
 
   await msg.edit(processMessage({ id: tx.id }, robloxName, Number(robuxStr), tx.processed ? { name, at: tx.processed_at } : null, ticketVia(channel)))
@@ -1017,7 +1359,7 @@ async function handleProcess(interaction) {
   const [, txId, robloxName, robuxStr] = interaction.customId.split(':')
   const robux = Number(robuxStr)
   if (!OWNER_IDS.includes(interaction.user.id)) {
-    return interaction.reply(ephemeral('🔒 Hanya owner (JustAxe / Thalvior) yang bisa memproses pesanan.'))
+    return interaction.reply(ephemeral(bi('🔒 Hanya owner (JustAxe / Thalvior) yang bisa memproses pesanan.', '🔒 Only the owners (JustAxe / Thalvior) can process orders.')))
   }
   await interaction.deferUpdate()
   const r = await markProcessed(txId, interaction.user.id)
@@ -1029,22 +1371,28 @@ async function handleProcess(interaction) {
   if (r.reason === 'already') {
     // Sudah diproses (dari Discord atau dari website) → kunci tombolnya
     await interaction.editReply(processMessage({ id: txId }, robloxName, robux, { name: r.name, at: r.at }, ticketVia(interaction.channel)))
-    return interaction.followUp(ephemeral(`Pesanan ini sudah diproses oleh **${r.name}**.`))
+    return interaction.followUp(ephemeral(bi(`Pesanan ini sudah diproses oleh **${r.name}**.`, `This order has already been processed by **${r.name}**.`)))
   }
   const why = {
     unmapped: 'Akun Discord kamu belum dihubungkan ke akun dashboard (OWNER_ACCOUNTS di .env bot).',
     'no-account': 'Akun dashboard kamu tidak ditemukan di Supabase.',
     'not-found': 'Transaksi ini tidak ditemukan di dashboard (mungkin sudah dihapus).',
   }[r.reason]
-  return interaction.followUp(ephemeral(`❌ ${why}`))
+  const whyEn = {
+    unmapped: 'Your Discord account is not linked to a dashboard account yet.',
+    'no-account': 'Your dashboard account was not found.',
+    'not-found': 'This transaction was not found on the dashboard (it may have been deleted).',
+  }[r.reason]
+  return interaction.followUp(ephemeral(bi(`❌ ${why}`, whyEn)))
 }
 
 // ---------- Testimoni ----------
-const TESTI_TIMEOUT_MS = 3 * 60 * 1000
+const TESTI_TIMEOUT_MS = 10 * 60 * 1000
 const TESTI_DEFAULT_STARS = 5
 const TICKET_CLOSE_AFTER_TESTI_S = 30
 const stars = (n) => '⭐'.repeat(n)
-const pendingTesti = new Map() // channelId → { buyerId, robux, rating, timer, messageId, done }
+const pendingTesti = new Map() // channelId → { buyerId, robux, rating, timer, messageId, done, nonce }
+const testiPosted = new Set() // channel yang testimoninya sudah terkirim (cegah /testi ulang sebelum tiket terhapus)
 
 /** Jumlah Robux pesanan di tiket ini: dari dashboard, kalau tidak ada dari tombol Proses */
 async function ticketRobux(channel) {
@@ -1079,48 +1427,59 @@ async function testimoniChannel(guild) {
 }
 
 async function startTesti(interaction) {
-  if (!OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral('🔒 Hanya owner yang bisa memakai /testi.'))
+  if (!OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral(bi('🔒 Hanya owner yang bisa memakai /testi.', '🔒 Only owners can use /testi.')))
   const buyerId = ticketOwnerId(interaction.channel)
-  if (!buyerId) return interaction.reply(ephemeral('Pakai /testi di dalam channel tiket buyer.'))
-  if (pendingTesti.has(interaction.channel.id)) return interaction.reply(ephemeral('Permintaan testimoni di tiket ini masih berjalan.'))
+  if (!buyerId) return interaction.reply(ephemeral(bi('Pakai /testi di dalam channel tiket buyer.', 'Use /testi inside a buyer ticket channel.')))
+  if (pendingTesti.has(interaction.channel.id)) return interaction.reply(ephemeral(bi('Permintaan testimoni di tiket ini masih berjalan.', 'A testimonial request is already running in this ticket.')))
+  if (testiPosted.has(interaction.channel.id)) return interaction.reply(ephemeral(bi('Testimoni tiket ini sudah terkirim.', 'This ticket\'s testimonial was already posted.')))
 
-  const robux = await ticketRobux(interaction.channel)
+  // Kunci dulu sebelum proses yang lama, supaya /testi yang diklik dua kali tidak membuat dua permintaan
+  const channel = interaction.channel
+  const state = { buyerId, robux: null, rating: null, messageId: null, done: false, nonce: SnowflakeUtil.generate().toString() }
+  pendingTesti.set(channel.id, state)
+  try {
+    await interaction.deferReply() // ambil data bisa >3 detik
+    state.robux = await ticketRobux(channel)
+  } catch (err) {
+    pendingTesti.delete(channel.id)
+    throw err
+  }
   const row = new ActionRowBuilder().addComponents(
     [1, 2, 3, 4, 5].map((n) => new ButtonBuilder().setCustomId(`testi:rate:${n}`).setLabel(String(n)).setEmoji('⭐')
       .setStyle(n === 5 ? ButtonStyle.Success : ButtonStyle.Secondary)),
   )
   const embed = new EmbedBuilder()
     .setColor(GOLD)
-    .setAuthor({ name: 'Langkah terakhir · Testimoni' })
-    .setTitle('Robux sudah dikirim! Bagaimana pelayanan kami?')
-    .setDescription([
+    .setAuthor({ name: L('Langkah terakhir · Testimoni', 'Final step · Testimonial') })
+    .setTitle(L('Robux sudah dikirim! Bagaimana pelayanan kami?', 'Your Robux has been sent! How was our service?'))
+    .setDescription(biLines([
       'Pilih **bintang 1–5**, lalu tulis pesan singkat (opsional).',
       'Testimoni kamu akan tampil di **#testimoni**.',
-      '',
-      `*Kalau belum memberi rating dalam 3 menit, otomatis terisi ${stars(TESTI_DEFAULT_STARS)}.*`,
-    ].join('\n'))
-  await interaction.reply({ content: `<@${buyerId}>`, embeds: [embed], components: [row] })
-  const msg = await interaction.fetchReply()
-
-  const channel = interaction.channel
-  const state = { buyerId, robux, rating: null, messageId: msg.id, done: false }
+      `Kalau belum memberi rating dalam ${TESTI_TIMEOUT_MS / 60_000} menit, otomatis terisi ${stars(TESTI_DEFAULT_STARS)}.`,
+    ], [
+      'Choose **1–5 stars**, then write a short message (optional).',
+      'Your testimonial will be shown in **#testimoni**.',
+      `If you don't rate within ${TESTI_TIMEOUT_MS / 60_000} minutes, it will be set to ${stars(TESTI_DEFAULT_STARS)} automatically.`,
+    ]))
+  const msg = await interaction.editReply({ content: `<@${buyerId}>`, embeds: [embed], components: [row], allowedMentions: { users: [buyerId] } })
+    .catch((err) => { pendingTesti.delete(channel.id); throw err })
+  state.messageId = msg.id
   state.timer = setTimeout(() => finishTesti(channel, state.rating ?? TESTI_DEFAULT_STARS, '', true).catch(console.error), TESTI_TIMEOUT_MS)
-  pendingTesti.set(channel.id, state)
 }
 
 async function handleTesti(interaction) {
   const [, action, n] = interaction.customId.split(':')
   const state = pendingTesti.get(interaction.channel.id)
-  if (!state) return interaction.reply(ephemeral('Permintaan testimoni ini sudah selesai.'))
-  if (interaction.user.id !== state.buyerId) return interaction.reply(ephemeral('Hanya buyer yang bisa memberi rating.'))
+  if (!state) return interaction.reply(ephemeral(bi('Permintaan testimoni ini sudah selesai.', 'This testimonial request is already finished.')))
+  if (interaction.user.id !== state.buyerId) return interaction.reply(ephemeral(bi('Hanya buyer yang bisa memberi rating.', 'Only the buyer can give a rating.')))
   const rating = Math.min(5, Math.max(1, Number(n)))
 
   if (action === 'rate') {
     state.rating = rating // tersimpan walau buyer menutup form pesan
     const modal = new ModalBuilder().setCustomId(`testi:submit:${rating}`).setTitle(`Rating ${stars(rating)}`)
     modal.addComponents(new ActionRowBuilder().addComponents(
-      new TextInputBuilder().setCustomId('message').setLabel('Pesan (opsional)').setStyle(TextInputStyle.Paragraph)
-        .setPlaceholder('Contoh: Prosesnya cepat, adminnya ramah!').setRequired(false).setMaxLength(300),
+      new TextInputBuilder().setCustomId('message').setLabel(L('Pesan (opsional)', 'Message (optional)')).setStyle(TextInputStyle.Paragraph)
+        .setPlaceholder(L('Contoh: Prosesnya cepat, adminnya ramah!', 'e.g. Fast process, friendly admin!')).setRequired(false).setMaxLength(300),
     ))
     return interaction.showModal(modal)
   }
@@ -1140,32 +1499,46 @@ async function finishTesti(channel, rating, message, auto) {
   const buyer = await client.users.fetch(state.buyerId).catch(() => null)
   const name = buyer?.globalName || buyer?.username || 'Buyer'
 
-  // Kirim ke #testimoni: username Discord, bintang, jumlah Robux
-  const embed = new EmbedBuilder()
-    .setColor(GOLD)
-    .setAuthor({ name, iconURL: buyer?.displayAvatarURL() })
-    .setTitle(`${stars(rating)}  ${rating}/5`)
-    .addFields({ name: 'Membeli', value: state.robux ? `**${robuxText(state.robux)}**` : '–', inline: true })
-    .setTimestamp(new Date())
-  if (message) embed.setDescription(`“${message}”`)
-  else if (auto) embed.setDescription('✅ Pesanan selesai dan Robux sudah dikirim. Terima kasih sudah order di 2Kuli!')
-  if (auto) embed.setFooter({ text: 'Rating otomatis' })
+  // Kirim ke #testimoni (publik, dua bahasa): username Discord, bintang, jumlah Robux
   const target = await testimoniChannel(channel.guild)
-  await target.send({ content: '@everyone', embeds: [embed], allowedMentions: { parse: ['everyone'] } })
+  await withLang(null, () => postTestimonial(target, buyer, name, state, rating, message, auto))
+  testiPosted.add(channel.id)
 
   // Tutup tombol rating di tiket
   const prompt = await channel.messages.fetch(state.messageId).catch(() => null)
   if (prompt) {
     await prompt.edit({
-      embeds: [EmbedBuilder.from(prompt.embeds[0]).setColor(GREEN).setTitle(`Terima kasih! Rating ${stars(rating)} terkirim`)
-        .setDescription(`${auto ? 'Rating otomatis terisi karena tidak ada respon dalam 3 menit.\n' : ''}Testimoni sudah tampil di ${target}. Sampai jumpa lagi 💛`)],
+      embeds: [EmbedBuilder.from(prompt.embeds[0]).setColor(GREEN).setTitle(`${L('Terima kasih!', 'Thank you!')} Rating ${stars(rating)}`)
+        .setDescription(biLines([
+          ...(auto ? [`Rating otomatis terisi karena tidak ada respon dalam ${TESTI_TIMEOUT_MS / 60_000} menit.`] : []),
+          `Testimoni sudah tampil di ${target}. Sampai jumpa lagi 💛`,
+        ], [
+          ...(auto ? [`The rating was set automatically because there was no response within ${TESTI_TIMEOUT_MS / 60_000} minutes.`] : []),
+          `Your testimonial is now shown in ${target}. See you again 💛`,
+        ]))],
       components: [],
     })
   }
 
   // Selesai → tutup tiket otomatis
-  await channel.send(`🔒 Pesanan selesai. Tiket ini akan ditutup otomatis dalam ${TICKET_CLOSE_AFTER_TESTI_S} detik. Terima kasih sudah belanja di 2Kuli!`)
+  await channel.send(bi(`🔒 Pesanan selesai. Tiket ini akan ditutup otomatis dalam ${TICKET_CLOSE_AFTER_TESTI_S} detik. Terima kasih sudah belanja di 2Kuli!`,
+    `Order complete. This ticket will close automatically in ${TICKET_CLOSE_AFTER_TESTI_S} seconds. Thank you for shopping at 2Kuli!`))
   deleteChannelLater(channel, TICKET_CLOSE_AFTER_TESTI_S * 1000, 'Pesanan selesai (testimoni terkirim)')
+}
+
+async function postTestimonial(target, buyer, name, state, rating, message, auto) {
+  const embed = new EmbedBuilder()
+    .setColor(GOLD)
+    .setAuthor({ name, iconURL: buyer?.displayAvatarURL() })
+    .setTitle(`${stars(rating)}  ${rating}/5`)
+    .addFields({ name: L('Membeli', 'Purchased'), value: state.robux ? `**${robuxText(state.robux)}**` : '–', inline: true })
+    .setTimestamp(new Date())
+  if (message) embed.setDescription(`“${message}”`)
+  else if (auto) embed.setDescription(bi('✅ Pesanan selesai dan Robux sudah dikirim. Terima kasih sudah order di 2Kuli!', '✅ Order completed and Robux delivered. Thank you for ordering at 2Kuli!'))
+  if (auto) embed.setFooter({ text: L('Rating otomatis', 'Auto rating') })
+  // nonce + enforceNonce: kalau Discord lambat (>15 dtk) dan discord.js mengirim ulang, Discord mengembalikan pesan
+  // yang sudah ada, bukan membuat testimoni baru (dulu ini penyebab testimoni dobel berjarak 15 detik)
+  await target.send({ content: '@everyone', embeds: [embed], allowedMentions: { parse: ['everyone'] }, nonce: state.nonce, enforceNonce: true })
 }
 
 // Jangan sampai bot mati karena satu error

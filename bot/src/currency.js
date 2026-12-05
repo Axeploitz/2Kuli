@@ -2,11 +2,11 @@
 // Sumber utama open.er-api.com, cadangan Frankfurter (ECB). Kurs di-cache 30 menit.
 
 export const CURRENCIES = {
-  MYR: { flag: '🇲🇾', symbol: 'RM', country: 'Malaysia', name: 'Ringgit Malaysia' },
-  PHP: { flag: '🇵🇭', symbol: '₱', country: 'Filipina', name: 'Peso Filipina' },
-  THB: { flag: '🇹🇭', symbol: '฿', country: 'Thailand', name: 'Baht Thailand' },
-  SGD: { flag: '🇸🇬', symbol: 'S$', country: 'Singapura', name: 'Dolar Singapura' },
-  USD: { flag: '🇺🇸', symbol: 'US$', country: 'Amerika Serikat', name: 'Dolar AS' },
+  MYR: { flag: '🇲🇾', symbol: 'RM', country: 'Malaysia', name: 'Ringgit Malaysia', nameEn: 'Malaysian Ringgit', countryEn: 'Malaysia' },
+  PHP: { flag: '🇵🇭', symbol: '₱', country: 'Filipina', name: 'Peso Filipina', nameEn: 'Philippine Peso', countryEn: 'Philippines' },
+  THB: { flag: '🇹🇭', symbol: '฿', country: 'Thailand', name: 'Baht Thailand', nameEn: 'Thai Baht', countryEn: 'Thailand' },
+  SGD: { flag: '🇸🇬', symbol: 'S$', country: 'Singapura', name: 'Dolar Singapura', nameEn: 'Singapore Dollar', countryEn: 'Singapore' },
+  USD: { flag: '🇺🇸', symbol: 'US$', country: 'Amerika Serikat', name: 'Dolar AS', nameEn: 'US Dollar', countryEn: 'United States' },
 }
 
 const CACHE_MS = 30 * 60 * 1000
@@ -45,14 +45,14 @@ async function rates() {
     }
   }
   if (cache) return cache // pakai kurs terakhir kalau semua sumber sedang gagal
-  throw new Error('Kurs mata uang sedang tidak bisa diambil, coba lagi sebentar.')
+  throw new Error('Kurs mata uang sedang tidak bisa diambil, coba lagi sebentar. / Exchange rates are unavailable right now, please try again shortly.')
 }
 
 /** Konversi nominal Rupiah ke mata uang `code` */
 export async function convertIdr(idr, code) {
   const r = await rates()
   const perIdr = r.usd[code] / r.usd.IDR
-  if (!perIdr) throw new Error(`Kurs ${code} tidak tersedia.`)
+  if (!perIdr) throw new Error(`Kurs ${code} tidak tersedia. / ${code} rate is not available.`)
   return { amount: idr * perIdr, idrPerUnit: 1 / perIdr, updatedAt: r.updatedAt, source: r.source }
 }
 

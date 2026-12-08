@@ -1673,7 +1673,7 @@ async function finishTesti(channel, rating, message, auto) {
   const buyer = await client.users.fetch(state.buyerId).catch(() => null)
   const name = buyer?.globalName || buyer?.username || 'Buyer'
 
-  // Kirim ke #testimoni (publik, dua bahasa): username Discord, bintang, jumlah Robux
+  // Kirim ke #testimoni (publik): username Discord, bintang, jumlah Robux
   const target = await testimoniChannel(channel.guild)
   // Testimoni memakai bahasa yang dipilih buyer di tiketnya (bukan dua bahasa sekaligus)
   await withLang(ticketLang(channel), () => postTestimonial(target, buyer, name, state, rating, message, auto))

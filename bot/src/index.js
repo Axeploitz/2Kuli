@@ -1675,7 +1675,8 @@ async function finishTesti(channel, rating, message, auto) {
 
   // Kirim ke #testimoni (publik, dua bahasa): username Discord, bintang, jumlah Robux
   const target = await testimoniChannel(channel.guild)
-  await withLang(null, () => postTestimonial(target, buyer, name, state, rating, message, auto))
+  // Testimoni memakai bahasa yang dipilih buyer di tiketnya (bukan dua bahasa sekaligus)
+  await withLang(ticketLang(channel), () => postTestimonial(target, buyer, name, state, rating, message, auto))
   testiPosted.add(channel.id)
 
   // Tutup tombol rating di tiket

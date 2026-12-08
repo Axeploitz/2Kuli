@@ -170,6 +170,8 @@ async function avatarsFor(top3) {
   return out
 }
 
+const totalTx = (ranking) => ranking.reduce((n, g) => n + g.count, 0)
+
 /** Bagian tampilan yang menentukan apakah pesan perlu diedit (tanpa jam update) */
 function signature(top, buyers) {
   return JSON.stringify([top.map((g) => [g.key, g.amount, g.main.name, g.main.display, movement(g)]), buyers])
@@ -188,7 +190,7 @@ async function buildMessage({ ranking }) {
     '# 🏆 TOP SPENDER ROBUX @everyone',
     `-# ${escapeMd(guild?.name || 'Community 2Kuli')} · Hall of Fame pembeli dengan total topup terbesar`,
     '',
-    `👥 **${ranking.length.toLocaleString('id-ID')}** pembeli sudah topup di sini`,
+    `🛒 **${totalTx(ranking).toLocaleString('id-ID')}** total transaksi`,
   ].join('\n'))
   const icon = guild?.iconURL({ size: 256, extension: 'png' })
   if (icon) c.addSectionComponents(new SectionBuilder().addTextDisplayComponents(header).setThumbnailAccessory(new ThumbnailBuilder().setURL(icon)))
@@ -267,7 +269,7 @@ async function render({ force = false, repost = false } = {}) {
   if (state && state.orderSig !== undefined && state.orderSig !== orderSig) state.prevRanks = state.ranks
   state = { ...(state || {}), ranks, orderSig }
 
-  const sig = signature(top, data.ranking.length)
+  const sig = signature(top, totalTx(data.ranking))
   const channel = await targetChannel()
   let msg = repost ? null : await existingMessage(channel)
   if (repost && state.messageId && state.channelId === channel.id) {

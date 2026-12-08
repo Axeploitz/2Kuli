@@ -85,8 +85,21 @@ export async function recordTransaction(order) {
     payment_verified_by: who?.id ?? null,
     processed: false,
     via: order.via || 'payout',
+    buyer_discord_id: order.discordId || null,
+    promo_code: order.promoCode || null,
   }
   let { data, error } = await supabase.from('robux_transactions').insert(row).select().single()
+  // Migrasi 016 belum dijalankan (kolom promo_code belum ada) → simpan tanpa kolom itu (kode tetap ada di catatan)
+  if (error && /promo_code/.test(error.message)) {
+    delete row.promo_code
+    ;({ data, error } = await supabase.from('robux_transactions').insert(row).select().single())
+  }
+  // Migrasi 015 belum dijalankan (kolom buyer_discord_id belum ada) → simpan tanpa kolom itu
+  if (error && /buyer_discord_id/.test(error.message)) {
+    console.warn('⚠️  Kolom buyer_discord_id belum ada. Jalankan supabase/migration-015-top-spender.sql supaya pembeli bisa di-tag di Top Spender.')
+    delete row.buyer_discord_id
+    ;({ data, error } = await supabase.from('robux_transactions').insert(row).select().single())
+  }
   // Migrasi 012 belum dijalankan (kolom via belum ada) → simpan tanpa kolom via
   if (error && /\bvia\b/.test(error.message)) {
     delete row.via
@@ -188,6 +201,124 @@ export async function getTransactionByRef(ref) {
   if (!dashboardEnabled) return null
   const { data } = await supabase.from('robux_transactions').select('*').eq('source_ref', ref).maybeSingle()
   return data
+}
+
+// ---------- Top Spender ----------
+
+/** Semua transaksi (kolom secukupnya) untuk menghitung peringkat. hasDiscord=false kalau migrasi 015 belum jalan. */
+export async function listSpenderRows() {
+  if (!dashboardEnabled) return { rows: [], hasDiscord: false }
+  const base = 'id, buyer_user_id, buyer_username, buyer_display_name, amount, robux, notes, source_ref, purchase_date, created_at'
+  const rows = []
+  let hasDiscord = true
+  for (let from = 0; ; from += 1000) {
+    let { data, error } = await supabase.from('robux_transactions').select(`${base}, buyer_discord_id`)
+      .order('created_at', { ascending: true }).range(from, from + 999)
+    if (error && /buyer_discord_id/.test(error.message)) {
+      hasDiscord = false
+      ;({ data, error } = await supabase.from('robux_transactions').select(base)
+        .order('created_at', { ascending: true }).range(from, from + 999))
+    }
+    if (error) throw error
+    rows.push(...data)
+    if (data.length < 1000) break
+  }
+  return { rows, hasDiscord }
+}
+
+/** Isi buyer_discord_id untuk transaksi lama yang berhasil dicocokkan */
+export async function setBuyerDiscordId(txIds, discordId) {
+  if (!dashboardEnabled || !txIds.length) return
+  const { error } = await supabase.from('robux_transactions').update({ buyer_discord_id: discordId })
+    .in('id', txIds).is('buyer_discord_id', null)
+  if (error) throw error
+}
+
+/** onChange() setiap ada transaksi baru / diubah / dihapus (dari bot maupun website) */
+export function watchAllTransactions(onChange) {
+  if (!dashboardEnabled) return
+  supabase
+    .channel('bot-top-spender')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'robux_transactions' }, () => {
+      Promise.resolve(onChange()).catch((e) => console.error('Refresh Top Spender gagal:', e.message))
+    })
+    .subscribe((status, err) => {
+      if (status === 'SUBSCRIBED') console.log('🏆 Realtime Top Spender aktif.')
+      else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') console.warn('⚠️  Realtime Top Spender gagal:', status, err?.message || '')
+    })
+}
+
+// ---------- Kode diskon / voucher ----------
+
+export const PROMO_CODE_RE = /^[A-Z0-9_-]{3,20}$/
+export const normalizeCode = (s) => String(s || '').trim().toUpperCase().replace(/\s+/g, '')
+
+const promoTableMissing = (error) => /promo_|redeem_promo/.test(error?.message || '')
+
+/**
+ * Cek kode tanpa memakainya (saat buyer mengetik kode). Kuota baru benar-benar diambil saat Payment.
+ * return { ok: true, code, kind, value, expires_at } | { ok: false, reason }
+ * reason: invalid | not_found | inactive | not_started | expired | limit | used | unavailable
+ */
+export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
+  const code = normalizeCode(rawCode)
+  if (!PROMO_CODE_RE.test(code)) return { ok: false, reason: 'invalid', code }
+  if (!dashboardEnabled) return { ok: false, reason: 'unavailable', code }
+  const { data: c, error } = await supabase.from('promo_codes').select('*').eq('code', code).maybeSingle()
+  if (error) {
+    console.warn('Cek kode promo gagal:', error.message)
+    return { ok: false, reason: 'unavailable', code }
+  }
+  if (!c) return { ok: false, reason: 'not_found', code }
+  const { data: mine } = await supabase.from('promo_redemptions').select('id, ticket_ref').eq('code_id', c.id).eq('discord_user_id', discordUserId).maybeSingle()
+  // Sudah diklaim di tiket ini (mis. klik Payment ulang) → tetap berlaku
+  if (mine && ticketRef && mine.ticket_ref === ticketRef) return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at }
+  if (mine) return { ok: false, reason: 'used', code }
+  if (!c.active) return { ok: false, reason: 'inactive', code }
+  if (new Date(c.starts_at) > new Date()) return { ok: false, reason: 'not_started', code, starts_at: c.starts_at }
+  if (c.expires_at && new Date(c.expires_at) <= new Date()) return { ok: false, reason: 'expired', code }
+  if (c.max_uses != null) {
+    const { count } = await supabase.from('promo_redemptions').select('id', { count: 'exact', head: true }).eq('code_id', c.id)
+    if ((count ?? 0) >= c.max_uses) return { ok: false, reason: 'limit', code }
+  }
+  return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at }
+}
+
+/** Ambil kuota kode secara atomik untuk tiket ini (saat buyer klik Payment). Format return sama dengan checkPromo. */
+export async function redeemPromo(rawCode, discordUserId, ticketRef) {
+  if (!dashboardEnabled) return { ok: false, reason: 'unavailable' }
+  const { data, error } = await supabase.rpc('redeem_promo', { p_code: normalizeCode(rawCode), p_user: discordUserId, p_ref: ticketRef })
+  if (error) {
+    console.error('Klaim kode promo gagal:', error.message)
+    return { ok: false, reason: 'unavailable' }
+  }
+  return data
+}
+
+/** ticket_ref dari pemakaian kode yang masih 'reserved' (untuk dibersihkan kalau tiketnya sudah tidak ada) */
+export async function listReservedPromoRefs() {
+  if (!dashboardEnabled) return []
+  const { data, error } = await supabase.from('promo_redemptions').select('ticket_ref').eq('status', 'reserved')
+  if (error) return []
+  return [...new Set(data.map((r) => r.ticket_ref).filter(Boolean))]
+}
+
+/** Pembayaran dikonfirmasi → pemakaian kode di tiket ini jadi 'used' */
+export async function confirmPromo(ticketRef, transactionId) {
+  if (!dashboardEnabled) return
+  const { error } = await supabase.from('promo_redemptions')
+    .update({ status: 'used', used_at: new Date().toISOString(), transaction_id: transactionId })
+    .eq('ticket_ref', ticketRef)
+  if (error && !promoTableMissing(error)) console.error('Tandai kode promo terpakai gagal:', error.message)
+}
+
+/** Tiket batal / ditutup sebelum bayar → kuota kode dikembalikan */
+export async function releasePromo(ticketRef) {
+  if (!dashboardEnabled) return
+  const { data, error } = await supabase.from('promo_redemptions').delete()
+    .eq('ticket_ref', ticketRef).eq('status', 'reserved').select('id')
+  if (error && !promoTableMissing(error)) console.error('Lepas kode promo gagal:', error.message)
+  return data?.length || 0
 }
 
 // ---------- Pengaturan (buka/tutup topup, lokasi panel) ----------

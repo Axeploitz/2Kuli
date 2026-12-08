@@ -45,6 +45,22 @@ Di channel publik (mis. `#topup`), ketik `/setup-tiket`.
 - Cek eligible payout memakai Roblox Open Cloud API key (`ROBLOX_API_KEY`, izin `group:read`, dibuat dari akun alt):
   bot mengambil tanggal join grup dan memastikan buyer sudah member minimal 14 hari.
 
+## Top Spender Robux
+Papan peringkat 20 pembeli dengan total belanja terbesar di channel `TOP_SPENDER_CHANNEL_ID`.
+- Diperbarui otomatis setiap ada transaksi baru / diubah / dihapus (dari bot maupun website), plus cek ulang tiap 10 menit.
+- Pembeli di-tag akun Discord-nya (tanpa ping). Butuh `supabase/migration-015-top-spender.sql`.
+  Transaksi lama dicocokkan otomatis lewat username Discord di catatan tiket / akun Roblox yang sama.
+- Tombol **Cek peringkat saya** menampilkan peringkat pribadi + selisih ke peringkat di atasnya.
+- `/topspender` (admin): kirim ulang papan (pesan lama dihapus).
+
+## Kode diskon / voucher
+Dibuat & dikelola di website (menu **Code**): kode sendiri, persen atau potongan Rupiah, kuota user, masa berlaku (hari), aktif/nonaktif.
+- Buyer mengisi kode di popup topup (di bawah pilihan bahasa) atau lewat tombol 🎟️ di langkah 1 / 2.
+- Kuota diambil saat buyer klik **Payment** (atomik, tidak bisa jebol), jadi "terpakai" saat pembayaran dikonfirmasi.
+  Tiket batal / ditutup sebelum bayar → kuota kembali otomatis.
+- 1 akun Discord = 1x per kode. Tidak digabung dengan diskon pricelist (`/diskon`): dipakai yang paling hemat.
+- Butuh `supabase/migration-016-kode-promo.sql`.
+
 ## Server (VPS DomaiNesia)
 Bot berjalan 24 jam di VPS sebagai service systemd `2kuli-bot` (user `bot`, folder `/opt/2kuli-bot/app`).
 Otomatis nyala lagi kalau crash atau server restart.

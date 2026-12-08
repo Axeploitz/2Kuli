@@ -13,8 +13,10 @@ import { extname } from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { CURRENCIES, convertIdr, formatMoney } from './currency.js'
 import { announcement } from './announce.js'
+import { handleTopSpenderInteraction, initTopSpender, refreshTopSpender, repostTopSpender } from './topspender.js'
 import {
   dashboardEnabled, dashboardNameById, getSetting, getTransactionByRef, markProcessed, recordTransaction, setSetting, watchSettings, watchTransactions,
+  checkPromo, confirmPromo, listReservedPromoRefs, redeemPromo, releasePromo,
 } from './dashboard.js'
 
 // ---------- Konfigurasi ----------
@@ -100,6 +102,11 @@ const commands = [
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
     .setDMPermission(false),
   new SlashCommandBuilder()
+    .setName('topspender')
+    .setDescription('Kirim ulang / perbarui papan Top Spender Robux')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .setDMPermission(false),
+  new SlashCommandBuilder()
     .setName('stopdiskon')
     .setDescription('Hentikan diskon, pricelist kembali normal')
     .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
@@ -126,6 +133,8 @@ client.once(Events.ClientReady, async (c) => {
   if (!guild) console.error(`Bot belum ada di server ${GUILD_ID}. Undang dulu lewat link ini:`)
   else await registerCommands(guild)
   watchTransactions(syncProcessButton)
+  recoverTickets().catch((e) => console.error('Pemulihan tiket gagal:', e.message))
+  releaseOrphanPromos().catch((e) => console.error('Pembersihan kode promo gagal:', e.message))
   topupOpen = (await getSetting('topup_open', true)) !== false
   usernameOpen = (await getSetting('topup_username_open', usernameOpen)) !== false
   console.log(usernameOpen ? '👤 Via Username: BUKA' : '👤 Via Username: TUTUP')
@@ -154,6 +163,7 @@ client.once(Events.ClientReady, async (c) => {
   await refreshPanel()
   console.log(dashboardEnabled ? '🔗 Terhubung ke dashboard website (Supabase).' : '⚠️  SUPABASE_SECRET_KEY belum diisi: transaksi belum tercatat otomatis ke dashboard.')
   console.log(existsSync(QRIS_FILE) ? '🧾 QRIS siap.' : `⚠️  QRIS belum ada: taruh gambar di ${QRIS_FILE}`)
+  await initTopSpender(c, { guildId: GUILD_ID, ticketUrl: `https://discord.com/channels/${GUILD_ID}/${TICKET_TOPUP_CHANNEL_ID}` })
   setInterval(() => sweepIdleTickets().catch((e) => console.error('Auto close gagal:', e.message)), 60_000)
   console.log(`⏰ Auto close tiket aktif: ${Math.round(IDLE_CLOSE_MS / 60_000)} menit tanpa aktivitas.`)
   console.log('Link undang bot:', c.generateInvite({ scopes: [OAuth2Scopes.Bot, OAuth2Scopes.ApplicationsCommands], permissions: BOT_PERMISSIONS }))
@@ -545,9 +555,9 @@ async function verificationMessage(user, via = 'payout') {
 const ownerMentions = () => OWNER_IDS.map((id) => `<@${id}>`).join(' ')
 
 /** Lanjutan setelah cek: tag owner, atau tutup tiket kalau tidak eligible */
-async function afterCheck(channel, user, outcome, payout) {
+async function afterCheck(channel, user, outcome, payout, promo = null) {
   if (outcome === 'eligible') {
-    await channel.send(orderSelectMessage(user.id, user.name, null, ticketVia(channel)))
+    await channel.send(orderSelectMessage(user.id, user.name, null, ticketVia(channel), promo))
   } else if (outcome === 'unchecked') {
     console.warn(`Cek payout gagal untuk ${user.name}:`, payout.reason)
     await channel.send({
@@ -557,7 +567,7 @@ async function afterCheck(channel, user, outcome, payout) {
       ),
       allowedMentions: { users: OWNER_IDS },
       components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`order:approve:${user.id}:${user.name}`).setLabel(L('Eligible, lanjut', 'Eligible, continue')).setStyle(ButtonStyle.Success).setEmoji('✅'),
+        new ButtonBuilder().setCustomId(`order:approve:${user.id}:${user.name}:${promo?.ok ? promo.code : ''}`).setLabel(L('Eligible, lanjut', 'Eligible, continue')).setStyle(ButtonStyle.Success).setEmoji('✅'),
         new ButtonBuilder().setCustomId('order:reject').setLabel(L('Tidak eligible, tutup', 'Not eligible, close')).setStyle(ButtonStyle.Danger),
       )],
     })
@@ -604,6 +614,15 @@ async function handleInteraction(interaction) {
       await interaction.reply(ephemeral(bi(`Panel tiket topup sudah dipasang (status: ${topupOpen ? 'BUKA' : 'TUTUP'}).`, `Topup ticket panel installed (status: ${topupOpen ? 'OPEN' : 'CLOSED'}).`)))
       return autoDismiss(interaction, 5000)
     }
+
+    if (interaction.isChatInputCommand() && interaction.commandName === 'topspender') {
+      if (!isStaff(interaction.member) && !OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral('Hanya owner/admin yang bisa memakai perintah ini.'))
+      await interaction.deferReply({ flags: MessageFlags.Ephemeral })
+      const { msg } = await repostTopSpender()
+      await interaction.editReply(`🏆 Papan Top Spender sudah diperbarui: ${msg.url}`)
+      return autoDismiss(interaction, 8000)
+    }
+    if (interaction.customId?.startsWith('top:')) return await handleTopSpenderInteraction(interaction)
 
     if (interaction.customId?.startsWith('order:')) return await handleOrder(interaction)
     if (interaction.customId?.startsWith('pay:')) return await handlePayment(interaction)
@@ -685,6 +704,7 @@ async function startTicket(interaction, via) {
             { label: 'Bahasa Indonesia', value: 'id', emoji: '🇮🇩' },
             { label: 'English', value: 'en', emoji: '🇬🇧' },
           )),
+      promoLabel(),
     )
   return interaction.showModal(modal)
 }
@@ -694,10 +714,12 @@ function createTicket(interaction, via) {
   let picked = null
   try { picked = interaction.fields.getStringSelectValues('lang')?.[0] } catch { /* popup lama tanpa pilihan bahasa */ }
   const lang = picked === 'en' ? 'en' : 'id'
-  return withLang(lang, () => createTicketIn(interaction, via, lang))
+  let promoCode = ''
+  try { promoCode = interaction.fields.getTextInputValue('promo')?.trim() || '' } catch { /* popup lama tanpa kolom kode */ }
+  return withLang(lang, () => createTicketIn(interaction, via, lang, promoCode))
 }
 
-async function createTicketIn(interaction, via, lang) {
+async function createTicketIn(interaction, via, lang, promoCode = '') {
   if (via === 'username' && !usernameOpen) { // ditutup saat buyer masih mengisi popup
     await interaction.reply(ephemeral(bi('👤 Maaf, topup **Via Username** baru saja **ditutup** (stock terbatas). Silakan pakai **Via Payouts**.',
       '👤 Sorry, topup **Via Username** was just **closed** (limited stock). Please use **Via Payouts**.')))
@@ -739,10 +761,11 @@ async function createTicketIn(interaction, via, lang) {
     return autoDismiss(interaction, 15_000)
   }
 
-  await openTicketChannel(interaction, roblox, via, lang)
+  const promo = promoCode ? await checkPromo(promoCode, user.id) : null
+  await openTicketChannel(interaction, roblox, via, lang, promo)
 }
 
-async function openTicketChannel(interaction, roblox, via, lang) {
+async function openTicketChannel(interaction, roblox, via, lang, promo = null) {
   const { guild, user } = interaction
   const parent = await ticketParent(guild)
   const name = `topup-${user.username}`.toLowerCase().replace(/[^a-z0-9-_]/g, '').slice(0, 90) || `topup-${user.id}`
@@ -769,7 +792,7 @@ async function openTicketChannel(interaction, roblox, via, lang) {
   })
   const { outcome, payout, ...msg } = await verificationMessage(roblox, via)
   await channel.send(msg)
-  await afterCheck(channel, roblox, outcome, payout)
+  await afterCheck(channel, roblox, outcome, payout, promo)
 }
 
 // TICKET_CATEGORY_ID boleh berisi ID kategori ATAU ID channel (dipakai kategori induknya)
@@ -899,17 +922,80 @@ const PRICES = {
 }
 const basePrice = (robux, via = 'payout') => (PRICES[via] || PRICES.payout).find(([r]) => r === Number(robux))?.[1] ?? null
 const discounted = (price, pct) => (price == null || !pct ? price : Math.round((price * (100 - pct)) / 100))
-/** Harga setelah diskon `pct` persen (dibulatkan ke rupiah terdekat) */
-const priceOf = (robux, via = 'payout', pct = 0) => discounted(basePrice(robux, via), pct)
 /** "~~Rp14.250~~ **Rp12.825**" kalau ada diskon */
 const priceText = (price, pct, bold = true) => (pct
   ? `~~${rupiah(price)}~~ **${rupiah(discounted(price, pct))}**`
   : bold ? `**${rupiah(price)}**` : rupiah(price))
 const rupiah = (n) => 'Rp' + n.toLocaleString('id-ID')
+
+// ---------- Kode diskon / voucher ----------
+// Buyer mengisi kode di popup (di bawah pilihan bahasa) atau lewat tombol 🎟️ di langkah 1 / 2.
+// Kode yang dimasukkan dibawa di customId tombol (tahan restart), kuota baru diambil saat klik Payment,
+// lalu kode + nilainya dikunci di topic tiket: "promo:KODE:p:10" (persen) / "promo:KODE:a:5000" (Rupiah).
+// Tidak digabung dengan diskon pricelist: otomatis dipakai yang paling hemat.
+const PROMO_REASON = {
+  invalid: ['Format kode tidak valid (3–20 huruf / angka).', 'Invalid code format (3–20 letters / numbers).'],
+  not_found: ['Kode tidak ditemukan.', 'Code not found.'],
+  inactive: ['Kode sedang tidak aktif.', 'This code is not active.'],
+  not_started: ['Kode belum mulai berlaku.', 'This code is not valid yet.'],
+  expired: ['Masa berlaku kode sudah habis.', 'This code has expired.'],
+  limit: ['Kuota pemakaian kode sudah habis.', 'This code has reached its usage limit.'],
+  used: ['Kamu sudah pernah memakai kode ini.', 'You have already used this code.'],
+  unavailable: ['Kode sedang tidak bisa dicek, coba lagi sebentar.', 'Codes cannot be checked right now, please try again shortly.'],
+}
+const promoReason = (r) => L(...(PROMO_REASON[r] || PROMO_REASON.not_found))
+const promoValueText = (p) => (p.kind === 'percent' ? `${p.value}%` : rupiah(p.value))
+const lockedPromo = (channel) => {
+  const m = /promo:([A-Z0-9_-]{3,20}):(p|a):(\d+)/.exec(channel?.topic || '')
+  return m ? { code: m[1], kind: m[2] === 'p' ? 'percent' : 'amount', value: Number(m[3]) } : null
+}
+const promoToken = (p) => `promo:${p.code}:${p.kind === 'percent' ? 'p' : 'a'}:${p.value}`
+
+/** Harga akhir. deal = { pct, promo }. Diskon pricelist & kode tidak digabung: dipakai yang paling hemat. */
+function quote(robux, via, { pct = 0, promo = null } = {}) {
+  const base = basePrice(robux, via)
+  const byPct = discounted(base, pct)
+  const byPromo = !promo || base == null ? null
+    : promo.kind === 'percent' ? discounted(base, Math.min(100, promo.value)) : Math.max(0, base - promo.value)
+  if (byPromo != null && byPromo < byPct) return { base, price: byPromo, pct: 0, promo }
+  return { base, price: byPct, pct: byPct < base ? pct : 0, promo: null }
+}
+const totalText = (q) => (q.price < q.base ? `~~${rupiah(q.base)}~~ **${rupiah(q.price)}**` : `**${rupiah(q.price)}**`)
+const dealSuffix = (q) => (q.promo ? ` (${L('kode', 'code')} ${q.promo.code})` : q.pct ? ` (${L('diskon', 'discount')} ${q.pct}%)` : '')
+const dealField = (q) => (q.promo
+  ? [{ name: L('Kode', 'Code'), value: `🎟️ ${q.promo.code} (-${promoValueText(q.promo)})`, inline: true }]
+  : q.pct ? [{ name: L('Diskon', 'Discount'), value: `🏷️ ${q.pct}%`, inline: true }] : [])
+const okPromo = (promo) => (promo?.ok ? promo : null)
+
+/** Baris info kode di langkah 1 / 2 */
+function promoLines(promo, q) {
+  if (!promo) return []
+  if (!promo.ok) return [`⚠️ ${L(`Kode **${promo.code}** tidak bisa dipakai: ${promoReason(promo.reason)}`, `Code **${promo.code}** cannot be used: ${promoReason(promo.reason)}`)}`]
+  const line = `🎟️ ${L(`Kode **${promo.code}** terpasang: potongan **${promoValueText(promo)}**.`, `Code **${promo.code}** applied: **${promoValueText(promo)}** off.`)}`
+  if (q && !q.promo) return [line, `-# ${L('Diskon pricelist lebih hemat untuk jumlah ini, jadi kode tidak dipakai (tidak digabung).', 'The pricelist discount is cheaper for this amount, so the code is not used (not combined).')}`]
+  return [line]
+}
+
+function promoLabel(value = '') {
+  const input = new TextInputBuilder().setCustomId('promo').setPlaceholder('contoh / e.g. HEMAT10')
+    .setStyle(TextInputStyle.Short).setMaxLength(20).setRequired(false)
+  if (value) input.setValue(value)
+  return new LabelBuilder()
+    .setLabel('Kode diskon / voucher (opsional)')
+    .setDescription('Kosongkan kalau tidak punya / Leave empty if you have none')
+    .setTextInputComponent(input)
+}
+
+const promoButton = (robloxId, robloxName, robux, code) => new ButtonBuilder()
+  .setCustomId(`order:promo:${robloxId}:${robloxName}:${robux || 0}:${code || ''}`)
+  .setLabel(code ? L('Ganti kode', 'Change code') : L('Pakai kode diskon', 'Use promo code')).setStyle(ButtonStyle.Secondary).setEmoji('🎟️')
+
 const robuxText = (n) => `R$ ${n.toLocaleString('id-ID')}`
 
 /** Step 1: pilih jumlah Robux */
-function orderSelectMessage(robloxId, robloxName, selected, via = 'payout') {
+function orderSelectMessage(robloxId, robloxName, selected, via = 'payout', promo = null) {
+  const deal = { pct: discountPct, promo: okPromo(promo) }
+  const code = deal.promo?.code || ''
   const embed = new EmbedBuilder()
     .setColor(GOLD)
     .setAuthor({ name: L('Langkah 1 · Pilih jumlah', 'Step 1 · Choose amount') })
@@ -919,23 +1005,29 @@ function orderSelectMessage(robloxId, robloxName, selected, via = 'payout') {
       `${L('Metode', 'Method')}: **${VIA_EMOJI[via]} ${VIA_LABEL[via]}**`,
       ...(selected ? [`${L('Pilihan sebelumnya', 'Previous choice')}: **${robuxText(selected)}**`] : []),
       ...(discountPct ? [`🏷️ ${L(`Sedang diskon **${discountPct}%**, harga di menu sudah termasuk diskon.`, `**${discountPct}% OFF** right now, menu prices already include the discount.`)}`] : []),
+      ...promoLines(promo),
       '',
       bi('Pilih jumlah Robux dari menu di bawah.', 'Choose the Robux amount from the menu below.'),
     ].join('\n'))
   const menu = new StringSelectMenuBuilder()
-    .setCustomId(`order:select:${robloxId}:${robloxName}`)
+    .setCustomId(`order:select:${robloxId}:${robloxName}:${code}`)
     .setPlaceholder(L('Pilih jumlah Robux…', 'Choose Robux amount…'))
-    .addOptions(PRICES[via].map(([n, price]) => ({
-      label: `${robuxText(n)} · ${rupiah(discounted(price, discountPct))}`,
-      ...(discountPct ? { description: `${L('Normal', 'Normally')} ${rupiah(price)} · -${discountPct}%` } : {}),
-      value: String(n),
-      emoji: '💎',
-    })))
-  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(menu)] }
+    .addOptions(PRICES[via].map(([n, price]) => {
+      const q = quote(n, via, deal)
+      return {
+        label: `${robuxText(n)} · ${rupiah(q.price)}`,
+        ...(q.price < price ? { description: `${L('Normal', 'Normally')} ${rupiah(price)} · ${q.promo ? `${L('kode', 'code')} ${q.promo.code}` : `-${q.pct}%`}` } : {}),
+        value: String(n),
+        emoji: '💎',
+      }
+    }))
+  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(menu), new ActionRowBuilder().addComponents(promoButton(robloxId, robloxName, 0, code))] }
 }
 
 /** Step 2: konfirmasi pesanan */
-function orderConfirmMessage(robloxId, robloxName, robux, via = 'payout', pct = discountPct) {
+function orderConfirmMessage(robloxId, robloxName, robux, via = 'payout', promo = null, pct = discountPct) {
+  const q = quote(robux, via, { pct, promo: okPromo(promo) })
+  const code = okPromo(promo)?.code || ''
   const embed = new EmbedBuilder()
     .setColor(GOLD)
     .setAuthor({ name: L('Langkah 2 · Konfirmasi pesanan', 'Step 2 · Confirm order') })
@@ -943,22 +1035,26 @@ function orderConfirmMessage(robloxId, robloxName, robux, via = 'payout', pct = 
     .addFields(
       { name: L('Akun Roblox', 'Roblox account'), value: robloxName, inline: true },
       { name: L('Jumlah', 'Amount'), value: `**${robuxText(robux)}**`, inline: true },
-      { name: L('Total bayar', 'Total'), value: priceText(basePrice(robux, via), pct), inline: true },
+      { name: L('Total bayar', 'Total'), value: totalText(q), inline: true },
       { name: L('Metode', 'Method'), value: `${VIA_EMOJI[via]} ${VIA_LABEL[via]}`, inline: true },
-      ...(pct ? [{ name: L('Diskon', 'Discount'), value: `🏷️ ${pct}%`, inline: true }] : []),
+      ...dealField(q),
     )
-    .setDescription(bi('Cek lagi jumlah Robux dan totalnya. Kalau sudah benar, klik **Payment** untuk lanjut ke pembayaran.',
-      'Double-check the Robux amount and total. If everything is correct, click **Payment** to continue.'))
+    .setDescription([
+      ...promoLines(promo, q),
+      bi('Cek lagi jumlah Robux dan totalnya. Kalau sudah benar, klik **Payment** untuk lanjut ke pembayaran.',
+        'Double-check the Robux amount and total. If everything is correct, click **Payment** to continue.'),
+    ].join('\n'))
   const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`order:edit:${robloxId}:${robloxName}:${robux}`).setLabel(L('Edit pesanan', 'Edit order')).setStyle(ButtonStyle.Primary).setEmoji('✏️'),
-    new ButtonBuilder().setCustomId(`order:pay:${robloxId}:${robloxName}:${robux}`).setLabel('Payment').setStyle(ButtonStyle.Success).setEmoji('💳'),
+    new ButtonBuilder().setCustomId(`order:edit:${robloxId}:${robloxName}:${robux}:${code}`).setLabel(L('Edit pesanan', 'Edit order')).setStyle(ButtonStyle.Primary).setEmoji('✏️'),
+    new ButtonBuilder().setCustomId(`order:pay:${robloxId}:${robloxName}:${robux}:${code}`).setLabel('Payment').setStyle(ButtonStyle.Success).setEmoji('💳'),
+    promoButton(robloxId, robloxName, robux, code),
     new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
   return { embeds: [embed], components: [row] }
 }
 
 async function handleOrder(interaction) {
-  const [, action, robloxId, robloxName, robuxStr] = interaction.customId.split(':')
+  const [, action, robloxId, robloxName, robuxStr, codeArg] = interaction.customId.split(':')
   const ownerOnly = ['approve', 'reject'].includes(action)
   if (ownerOnly ? !isStaff(interaction.member) && !OWNER_IDS.includes(interaction.user.id) : !canUseTicket(interaction)) {
     return interaction.reply(ephemeral(ownerOnly
@@ -967,24 +1063,61 @@ async function handleOrder(interaction) {
   }
 
   const via = ticketVia(interaction.channel)
+  const buyerId = ticketOwnerId(interaction.channel) || interaction.user.id
+  // Kode yang dibawa di customId dicek ulang (bisa saja sudah habis / dinonaktifkan di website)
+  const ref = `discord:${interaction.channel.id}`
+  const promoOf = (code) => (code ? checkPromo(code, buyerId, ref) : null)
   if (action === 'select') {
     const robux = Number(interaction.values[0])
-    return interaction.update(orderConfirmMessage(robloxId, robloxName, robux, via))
+    const code = robuxStr // select: order:select:id:name:KODE
+    if (!code) return interaction.update(orderConfirmMessage(robloxId, robloxName, robux, via))
+    await interaction.deferUpdate()
+    return interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, await promoOf(code)))
   }
   if (action === 'edit') {
-    return interaction.update(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via))
+    if (!codeArg) return interaction.update(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via))
+    await interaction.deferUpdate()
+    return interaction.editReply(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via, await promoOf(codeArg)))
+  }
+  if (action === 'promo' && interaction.isButton()) {
+    const modal = new ModalBuilder().setCustomId(`order:pcode:${robloxId}:${robloxName}:${robuxStr}`).setTitle(L('Kode diskon / voucher', 'Promo code'))
+      .addLabelComponents(promoLabel(codeArg || ''))
+    return interaction.showModal(modal)
+  }
+  if (action === 'pcode' && interaction.isModalSubmit()) {
+    const raw = interaction.fields.getTextInputValue('promo')?.trim() || ''
+    await interaction.deferUpdate()
+    const promo = raw ? await checkPromo(raw, buyerId, ref) : null
+    const robux = Number(robuxStr)
+    return interaction.editReply(robux
+      ? orderConfirmMessage(robloxId, robloxName, robux, via, promo)
+      : orderSelectMessage(robloxId, robloxName, null, via, promo))
   }
   if (action === 'pay') {
     const robux = Number(robuxStr)
-    const pct = discountPct // diskon dikunci saat ini
-    const done = orderConfirmMessage(robloxId, robloxName, robux, via, pct)
-    done.embeds[0].setColor(GREEN).setAuthor({ name: L('Pesanan dikonfirmasi ✅', 'Order confirmed ✅') }).setTitle(`${robuxText(robux)} · ${rupiah(priceOf(robux, via, pct))}`)
+    const pct = discountPct // diskon pricelist dikunci saat ini
+    await interaction.deferUpdate()
+    let promo = codeArg ? await promoOf(codeArg) : null
+    let q = quote(robux, via, { pct, promo: okPromo(promo) })
+    if (q.promo) {
+      // Ambil kuota kode secara atomik. Gagal (mis. kuota baru saja habis) → harga kembali, buyer klik Payment lagi
+      const claimed = await redeemPromo(q.promo.code, buyerId, ref)
+      if (!claimed?.ok) {
+        promo = { ok: false, code: q.promo.code, reason: claimed?.reason || 'unavailable' }
+        return interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, promo))
+      }
+      q = quote(robux, via, { pct, promo: { code: claimed.code, kind: claimed.kind, value: claimed.value } })
+      if (!q.promo) await releasePromo(ref) // nilai kode berubah & ternyata tidak lebih hemat
+    }
+    const done = orderConfirmMessage(robloxId, robloxName, robux, via, q.promo ? { ok: true, ...q.promo } : null, q.pct)
+    done.embeds[0].setColor(GREEN).setAuthor({ name: L('Pesanan dikonfirmasi ✅', 'Order confirmed ✅') }).setTitle(`${robuxText(robux)} · ${rupiah(q.price)}`)
       .setDescription(bi('Pesanan sudah dikunci.', 'The order is locked.'))
-    await interaction.update({ embeds: done.embeds, components: [] })
-    const topic = (interaction.channel.topic || '').replace(/ · disc:\d+/, '')
-    await interaction.channel.setTopic(`${topic} · disc:${pct}`).catch((e) => console.error('Gagal mengunci diskon di topic:', e.message))
+    await interaction.editReply({ embeds: done.embeds, components: [] })
+    const topic = (interaction.channel.topic || '').replace(/ · disc:\d+/, '').replace(/ · promo:\S+/, '')
+    await interaction.channel.setTopic(`${topic} · disc:${q.pct}${q.promo ? ` · ${promoToken(q.promo)}` : ''}`)
+      .catch((e) => console.error('Gagal mengunci diskon di topic:', e.message))
     await lockUsernameButtons(interaction.channel)
-    return interaction.channel.send(paymentMessage(robloxId, robloxName, robux, via, pct))
+    return interaction.channel.send(paymentMessage(robloxId, robloxName, robux, via, q))
   }
   if (action === 'cancel') {
     return interaction.reply({
@@ -998,7 +1131,7 @@ async function handleOrder(interaction) {
   }
   if (action === 'approve') {
     await interaction.update({ content: bi(`✅ Dicek manual oleh ${interaction.user}: eligible.`, `✅ Checked manually by ${interaction.user}: eligible.`), components: [] })
-    return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via))
+    return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via, robuxStr ? await checkPromo(robuxStr, buyerId) : null))
   }
   if (action === 'reject') {
     await interaction.update({ content: bi(`❌ Dicek manual oleh ${interaction.user}: tidak eligible.`, `❌ Checked manually by ${interaction.user}: not eligible.`), components: [] })
@@ -1022,12 +1155,12 @@ const METHOD_LABEL = { bank: 'Transfer bank', qris: 'QRIS' } // dipakai juga di 
 const methodLabel = (method) => (method === 'bank' ? L('Transfer bank', 'Bank transfer') : METHOD_LABEL[method] || method)
 
 /** Step 3a: pilih metode pembayaran */
-function paymentMessage(robloxId, robloxName, robux, via = 'payout', pct = 0) {
+function paymentMessage(robloxId, robloxName, robux, via = 'payout', q = quote(robux, via)) {
   const ids = `${robloxId}:${robloxName}:${robux}`
   const embed = new EmbedBuilder()
     .setColor(GOLD)
     .setAuthor({ name: L('Langkah 3 · Pilih metode pembayaran', 'Step 3 · Choose payment method') })
-    .setTitle(`${L('Total bayar', 'Total')}: ${rupiah(priceOf(robux, via, pct))}${pct ? ` (${L('diskon', 'discount')} ${pct}%)` : ''}`)
+    .setTitle(`${L('Total bayar', 'Total')}: ${rupiah(q.price)}${dealSuffix(q)}`)
     .setDescription(biLines([
       `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
       'Pilih metode pembayaran di bawah. Mau lihat harga dalam mata uang lain? Klik tombol mata uang.',
@@ -1043,17 +1176,17 @@ function paymentMessage(robloxId, robloxName, robux, via = 'payout', pct = 0) {
       .setDisabled(!QRIS_ENABLED),
     new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
-  return { embeds: [embed], components: [row, currencyRow(priceOf(robux, via, pct))], files: [], attachments: [] }
+  return { embeds: [embed], components: [row, currencyRow(q.price)], files: [], attachments: [] }
 }
 
 /** Step 3b: detail pembayaran sesuai metode */
-function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout', pct = 0) {
+function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout', q = quote(robux, via)) {
   const ids = `${robloxId}:${robloxName}:${robux}`
-  const total = rupiah(priceOf(robux, via, pct))
+  const total = rupiah(q.price)
   const embed = new EmbedBuilder()
     .setColor(GOLD)
     .setAuthor({ name: `${L('Langkah 3 · Pembayaran', 'Step 3 · Payment')} · ${methodLabel(method)}` })
-    .setTitle(`${L('Total bayar', 'Total')}: ${total}${pct ? ` (${L('diskon', 'discount')} ${pct}%)` : ''}`)
+    .setTitle(`${L('Total bayar', 'Total')}: ${total}${dealSuffix(q)}`)
   let files = []
 
   if (method === 'bank') {
@@ -1102,7 +1235,7 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
     new ButtonBuilder().setCustomId(`pay:choose:${ids}`).setLabel(L('Ganti metode', 'Change method')).setStyle(ButtonStyle.Secondary).setEmoji('🔁'),
     new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
-  return { embeds: [embed], components: [row, currencyRow(priceOf(robux, via, pct))], files, attachments: [] }
+  return { embeds: [embed], components: [row, currencyRow(q.price)], files, attachments: [] }
 }
 
 /** Tombol konversi harga ke 5 mata uang (kurs live) */
@@ -1162,16 +1295,16 @@ async function handlePayment(interaction) {
   const method = (action === 'done' ? p5 : p6) || 'bank'
   const robux = Number(robuxStr)
   const via = ticketVia(interaction.channel)
-  const pct = lockedDiscount(interaction.channel)
-  const amount = priceOf(robux, via, pct)
+  const q = quote(robux, via, { pct: lockedDiscount(interaction.channel), promo: lockedPromo(interaction.channel) })
+  const amount = q.price
   const buyerId = ticketOwnerId(interaction.channel)
 
   // Buyer memilih / mengganti metode pembayaran
   if (['bank', 'qris', 'choose'].includes(action)) {
     if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket yang bisa memilih metode pembayaran.', 'Only the ticket creator can choose the payment method.')))
     if (action === 'qris' && !QRIS_ENABLED) return interaction.reply(ephemeral(bi('QRIS belum tersedia, silakan pakai transfer bank.', 'QRIS is not available yet, please use bank transfer.')))
-    if (action === 'choose') return interaction.update(paymentMessage(robloxId, robloxName, robux, via, pct))
-    return interaction.update(paymentDetailMessage(action, robloxId, robloxName, robux, via, pct))
+    if (action === 'choose') return interaction.update(paymentMessage(robloxId, robloxName, robux, via, q))
+    return interaction.update(paymentDetailMessage(action, robloxId, robloxName, robux, via, q))
   }
 
   // Buyer klik "Sudah bayar"
@@ -1227,13 +1360,15 @@ async function handlePayment(interaction) {
     try {
       result = await recordTransaction({
         ref: `discord:${interaction.channel.id}`,
+        discordId: buyerId,
         robloxId: Number(robloxId),
         robloxName,
         displayName: roblox.displayName,
         robux,
         amount,
         via,
-        notes: `${VIA_LABEL[via]} · ${METHOD_LABEL[method] || 'Transfer'}${pct ? ` · Diskon ${pct}% (normal ${rupiah(basePrice(robux, via))})` : ''} · Tiket Discord #${interaction.channel.name}${buyer ? ` · ${buyer.username}` : ''}`,
+        promoCode: q.promo?.code || null,
+        notes: `${VIA_LABEL[via]} · ${METHOD_LABEL[method] || 'Transfer'}${q.promo ? ` · Kode ${q.promo.code} (-${promoValueText(q.promo)}, normal ${rupiah(q.base)})` : q.pct ? ` · Diskon ${q.pct}% (normal ${rupiah(q.base)})` : ''} · Tiket Discord #${interaction.channel.name}${buyer ? ` · ${buyer.username}` : ''}`,
         proof: proof ? { url: proof.attachment.url, contentType: proof.attachment.contentType } : null,
       })
     } catch (e) {
@@ -1250,6 +1385,8 @@ async function handlePayment(interaction) {
           : bi(`Tercatat otomatis di dashboard website${result.proofSaved ? ' (dengan foto bukti)' : ' (foto bukti gagal disimpan)'}.`,
             `Recorded automatically on the website dashboard${result.proofSaved ? ' (with proof image)' : ' (proof image failed to save)'}.`)))
     await interaction.editReply({ embeds: [done], components: [], content: '' })
+    if (!result.duplicate) refreshTopSpender()
+    if (q.promo) await confirmPromo(`discord:${interaction.channel.id}`, result.row.id)
 
     // Untuk buyer
     await interaction.channel.send({
@@ -1467,6 +1604,43 @@ async function startTesti(interaction) {
   state.timer = setTimeout(() => finishTesti(channel, state.rating ?? TESTI_DEFAULT_STARS, '', true).catch(console.error), TESTI_TIMEOUT_MS)
 }
 
+// Timer testi & jeda tutup tiket hanya ada di memori. Setelah bot restart (deploy / crash),
+// lanjutkan dari pesan di channel tiket supaya tiket tidak menggantung.
+const CLOSE_AFTER_TESTI_MARKERS = ['Tiket ini akan ditutup otomatis dalam', 'This ticket will close automatically in']
+const isTestiPrompt = (m) => m.author.id === client.user.id && m.components?.[0]?.components?.[0]?.customId?.startsWith('testi:rate:')
+
+async function recoverTickets() {
+  const guild = client.guilds.cache.get(GUILD_ID)
+  if (!guild) return
+  for (const channel of guild.channels.cache.values()) {
+    if (channel.type !== ChannelType.GuildText || !ticketOwnerId(channel) || closingTickets.has(channel.id)) continue
+    const msgs = await channel.messages.fetch({ limit: 30 }).catch(() => null)
+    if (!msgs) continue
+    const sorted = [...msgs.values()].sort((a, b) => b.createdTimestamp - a.createdTimestamp) // terbaru dulu
+
+    // Testimoni sudah terkirim tapi tiket belum terhapus
+    const closing = sorted.find((m) => m.author.id === client.user.id && CLOSE_AFTER_TESTI_MARKERS.some((t) => m.content?.includes(t)))
+    if (closing) {
+      testiPosted.add(channel.id)
+      const left = TICKET_CLOSE_AFTER_TESTI_S * 1000 - (Date.now() - closing.createdTimestamp)
+      deleteChannelLater(channel, Math.max(5000, left), 'Pesanan selesai (testimoni terkirim)')
+      console.log(`♻️  Tiket #${channel.name}: testimoni sudah terkirim, tiket ditutup.`)
+      continue
+    }
+
+    // Permintaan testimoni yang belum dijawab
+    const prompts = sorted.filter(isTestiPrompt)
+    if (!prompts.length || pendingTesti.has(channel.id)) continue
+    const [prompt, ...older] = prompts
+    for (const m of older) await m.edit({ components: [] }).catch(() => {}) // tombol dari /testi lama
+    const state = { buyerId: ticketOwnerId(channel), robux: await ticketRobux(channel).catch(() => null), rating: null, messageId: prompt.id, done: false, nonce: prompt.id }
+    pendingTesti.set(channel.id, state)
+    const left = TESTI_TIMEOUT_MS - (Date.now() - prompt.createdTimestamp)
+    state.timer = setTimeout(() => withLang(ticketLang(channel), () => finishTesti(channel, state.rating ?? TESTI_DEFAULT_STARS, '', true)).catch(console.error), Math.max(5000, left))
+    console.log(`♻️  Tiket #${channel.name}: testimoni dilanjutkan, otomatis terisi dalam ${Math.max(5, Math.round(left / 1000))} detik.`)
+  }
+}
+
 async function handleTesti(interaction) {
   const [, action, n] = interaction.customId.split(':')
   const state = pendingTesti.get(interaction.channel.id)
@@ -1539,6 +1713,24 @@ async function postTestimonial(target, buyer, name, state, rating, message, auto
   // nonce + enforceNonce: kalau Discord lambat (>15 dtk) dan discord.js mengirim ulang, Discord mengembalikan pesan
   // yang sudah ada, bukan membuat testimoni baru (dulu ini penyebab testimoni dobel berjarak 15 detik)
   await target.send({ content: '@everyone', embeds: [embed], allowedMentions: { parse: ['everyone'] }, nonce: state.nonce, enforceNonce: true })
+}
+
+// Tiket dihapus (batal / auto close / selesai) → kuota kode yang belum dibayar dikembalikan
+client.on(Events.ChannelDelete, (channel) => {
+  if (!ticketOwnerId(channel)) return
+  releasePromo(`discord:${channel.id}`)
+    .then((n) => { if (n) console.log(`🎟️  Kuota kode promo dari #${channel.name} dikembalikan.`) })
+    .catch(() => {})
+})
+
+/** Saat bot menyala: kembalikan kuota kode dari tiket yang terhapus waktu bot mati */
+async function releaseOrphanPromos() {
+  for (const ref of await listReservedPromoRefs()) {
+    const id = ref.startsWith('discord:') ? ref.slice(8) : null
+    if (!id) continue
+    const ch = await client.channels.fetch(id).catch((e) => (e.code === 10003 ? null : undefined))
+    if (ch === null && await releasePromo(ref)) console.log(`🎟️  Kuota kode promo dari tiket lama (${id}) dikembalikan.`)
+  }
 }
 
 // Jangan sampai bot mati karena satu error

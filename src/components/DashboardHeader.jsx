@@ -5,6 +5,7 @@ const TABS = [
   { to: '/owner/dashboard', label: 'Transaksi', end: true },
   { to: '/owner/dashboard/update', label: 'Update' },
   { to: '/owner/dashboard/payouts', label: 'Payouts' },
+  { to: '/owner/dashboard/code', label: 'Code' },
 ]
 
 // Header dashboard owner + menu tab (Transaksi / Update)
@@ -15,10 +16,10 @@ export default function DashboardHeader({ name, email, onSignOut, showTabs = tru
         <div className="flex items-center gap-3 sm:gap-6 min-w-0">
           <Link to="/" className="shrink-0"><Logo size={28} /></Link>
           {showTabs && (
-            <nav className="flex items-center gap-1 h-16" aria-label="Menu dashboard">
+            <nav className="flex items-center gap-0.5 sm:gap-1 h-16 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" aria-label="Menu dashboard">
               {TABS.map((t) => (
                 <NavLink key={t.to} to={t.to} end={t.end}
-                  className={({ isActive }) => `relative h-full inline-flex items-center px-2 sm:px-3 text-[13px] sm:text-sm font-semibold transition-colors ${
+                  className={({ isActive }) => `relative h-full shrink-0 whitespace-nowrap inline-flex items-center px-1.5 sm:px-3 text-[13px] sm:text-sm font-semibold transition-colors ${
                     isActive ? 'text-yellow after:absolute after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-yellow' : 'text-muted hover:text-fg'}`}>
                   {t.label}
                 </NavLink>

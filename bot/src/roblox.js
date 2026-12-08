@@ -36,6 +36,18 @@ export async function headshot(userId) {
   }
 }
 
+/** Avatar headshot banyak user sekaligus → Map(userId → url). Gagal = Map kosong. */
+export async function headshots(userIds) {
+  const ids = [...new Set(userIds.filter(Boolean).map(String))]
+  if (!ids.length) return new Map()
+  try {
+    const d = await get(`https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${ids.join(',')}&size=420x420&format=Png&isCircular=false`)
+    return new Map((d.data || []).filter((x) => x.state === 'Completed' && x.imageUrl).map((x) => [String(x.targetId), x.imageUrl]))
+  } catch {
+    return new Map()
+  }
+}
+
 /** Role user di grup 2Kuli, atau null kalau belum member. */
 export async function groupMembership(userId) {
   const d = await get(`https://groups.roblox.com/v2/users/${userId}/groups/roles?includeLocked=true`)

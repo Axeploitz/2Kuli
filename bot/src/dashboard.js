@@ -349,3 +349,53 @@ export function watchSettings(onChange) {
     })
     .subscribe()
 }
+
+// ---------- Pengumuman dari website (menu Announce) ----------
+
+/** Pantau tabel announcements (insert/update) */
+export function watchAnnouncements(onChange) {
+  if (!dashboardEnabled) return
+  supabase
+    .channel('bot-announcements')
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, (payload) => {
+      if (payload.new?.id) Promise.resolve(onChange(payload.new)).catch((e) => console.error('Pengumuman gagal diproses:', e.message))
+    })
+    .subscribe()
+}
+
+/** Pengumuman yang masih menunggu (dipakai saat bot baru nyala) */
+export async function listWaitingAnnouncements() {
+  if (!dashboardEnabled) return []
+  const { data, error } = await supabase.from('announcements').select('*').in('status', ['translate', 'pending', 'sending']).order('created_at')
+  if (error) { if (!/announcements/.test(error.message)) console.error('Gagal membaca pengumuman:', error.message); return [] }
+  return data
+}
+
+/** Ubah status hanya kalau status sekarang = from (supaya tidak diproses dobel). return row atau null */
+export async function claimAnnouncement(id, from, to) {
+  const { data, error } = await supabase.from('announcements').update({ status: to }).eq('id', id).in('status', [].concat(from)).select().maybeSingle()
+  if (error) throw error
+  return data
+}
+
+/** onlyIfStatus: hanya ubah kalau status sekarang masih itu */
+export async function updateAnnouncement(id, values, onlyIfStatus = null) {
+  let q = supabase.from('announcements').update(values).eq('id', id)
+  if (onlyIfStatus) q = q.eq('status', onlyIfStatus)
+  const { error } = await q
+  if (error) throw error
+}
+
+/** Unduh gambar pengumuman dari bucket private "announce" → { buffer, name } */
+export async function downloadAnnounceImage(path) {
+  const { data, error } = await supabase.storage.from('announce').download(path)
+  if (error) throw error
+  return { buffer: Buffer.from(await data.arrayBuffer()), name: path.split('/').pop() }
+}
+
+/** Semua nama kode promo (untuk dilindungi saat terjemahan) */
+export async function listPromoCodeNames() {
+  if (!dashboardEnabled) return []
+  const { data, error } = await supabase.from('promo_codes').select('code')
+  return error ? [] : data.map((r) => r.code)
+}

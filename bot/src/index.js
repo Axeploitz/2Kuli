@@ -13,6 +13,7 @@ import { extname } from 'node:path'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { CURRENCIES, convertIdr, formatMoney } from './currency.js'
 import { announcement } from './announce.js'
+import { initBroadcast } from './broadcast.js'
 import { handleTopSpenderInteraction, initTopSpender, refreshTopSpender, repostTopSpender } from './topspender.js'
 import {
   dashboardEnabled, dashboardNameById, getSetting, getTransactionByRef, markProcessed, recordTransaction, setSetting, watchSettings, watchTransactions,
@@ -163,6 +164,7 @@ client.once(Events.ClientReady, async (c) => {
   await refreshPanel()
   console.log(dashboardEnabled ? '🔗 Terhubung ke dashboard website (Supabase).' : '⚠️  SUPABASE_SECRET_KEY belum diisi: transaksi belum tercatat otomatis ke dashboard.')
   console.log(existsSync(QRIS_FILE) ? '🧾 QRIS siap.' : `⚠️  QRIS belum ada: taruh gambar di ${QRIS_FILE}`)
+  initBroadcast(c, { idChannels: ANNOUNCE_CHANNEL_IDS, enChannels: ANNOUNCE_CHANNEL_IDS_EN }).catch((e) => console.error('Announce gagal dimulai:', e.message))
   await initTopSpender(c, { guildId: GUILD_ID, ticketUrl: `https://discord.com/channels/${GUILD_ID}/${TICKET_TOPUP_CHANNEL_ID}` })
   setInterval(() => sweepIdleTickets().catch((e) => console.error('Auto close gagal:', e.message)), 60_000)
   console.log(`⏰ Auto close tiket aktif: ${Math.round(IDLE_CLOSE_MS / 60_000)} menit tanpa aktivitas.`)

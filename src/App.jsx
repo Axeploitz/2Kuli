@@ -7,6 +7,7 @@ import Dashboard from './pages/Dashboard'
 import UpdatesAdmin from './pages/UpdatesAdmin'
 import PayoutsAdmin from './pages/PayoutsAdmin'
 import CodesAdmin from './pages/CodesAdmin'
+import AnnounceAdmin from './pages/AnnounceAdmin'
 
 export default function App() {
   return (
@@ -19,6 +20,7 @@ export default function App() {
           <Route path="/owner/dashboard/update" element={<ProtectedRoute><UpdatesAdmin /></ProtectedRoute>} />
           <Route path="/owner/dashboard/payouts" element={<ProtectedRoute><PayoutsAdmin /></ProtectedRoute>} />
           <Route path="/owner/dashboard/code" element={<ProtectedRoute><CodesAdmin /></ProtectedRoute>} />
+          <Route path="/owner/dashboard/announce" element={<ProtectedRoute><AnnounceAdmin /></ProtectedRoute>} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </AuthProvider>

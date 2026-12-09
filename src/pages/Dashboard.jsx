@@ -52,6 +52,7 @@ export default function Dashboard() {
   const [sort, setSort] = useState('date-desc')
   const [viaFilter, setViaFilter] = useState('') // '' | payout | username
   const [methodFilter, setMethodFilter] = useState('') // '' | qris | bank
+  const [sheet, setSheet] = useState('current') // 'current' | 'all' | nomor lembar
   const [page, setPage] = useState(1)
 
   const [editing, setEditing] = useState(null) // null | 'new' | row
@@ -105,7 +106,7 @@ export default function Dashboard() {
     return () => { clearTimeout(t); supabase.removeChannel(ch) }
   }, [owner, load])
 
-  useEffect(() => { setPage(1) }, [month, q, sort, viaFilter, methodFilter])
+  useEffect(() => { setPage(1) }, [month, q, sort, viaFilter, methodFilter, sheet])
 
   useEffect(() => {
     if (!notice) return
@@ -113,15 +114,23 @@ export default function Dashboard() {
     return () => clearTimeout(t)
   }, [notice])
 
+  // Lembar: tiap Bagi 2 menutup lembar dan membuka lembar baru.
+  // Lembar #n = transaksi setelah Bagi 2 #(n-1) sampai Bagi 2 #n; lembar terakhir = yang sedang berjalan.
+  const splitsAsc = useMemo(() => [...splits].reverse(), [splits])
+  const currentSheet = splits.length + 1
+  const sheetOf = useCallback((r) => 1 + splitsAsc.filter((s) => s.created_at < r.created_at).length, [splitsAsc])
+  const sheetNo = sheet === 'all' ? null : sheet === 'current' ? currentSheet : Number(sheet)
+
   const filtered = useMemo(() => {
     const needle = q.trim().toLowerCase()
     return rows
       .filter((r) => (!month || r.purchase_date.startsWith(month)))
       .filter((r) => (!viaFilter || (r.via || 'payout') === viaFilter))
       .filter((r) => (!methodFilter || methodOf(r) === methodFilter))
+      .filter((r) => (!sheetNo || sheetOf(r) === sheetNo))
       .filter((r) => (!needle || r.buyer_username.toLowerCase().includes(needle) || (r.buyer_display_name || '').toLowerCase().includes(needle) || (r.notes || '').toLowerCase().includes(needle)))
       .sort(SORTS[sort].fn)
-  }, [rows, month, q, sort, viaFilter, methodFilter])
+  }, [rows, month, q, sort, viaFilter, methodFilter, sheetNo, sheetOf])
 
   const stats = useMemo(() => {
     const omzet = filtered.reduce((a, r) => a + Number(r.amount), 0)
@@ -135,12 +144,25 @@ export default function Dashboard() {
   const saldo = totalAll - splitTotal
   const half = Math.floor(saldo / 2)
 
+  // Ringkasan lembar yang dipilih (untuk transparansi pentotalan)
+  const sheetInfo = useMemo(() => {
+    if (!sheetNo) return null
+    const list = rows.filter((r) => sheetOf(r) === sheetNo)
+    const total = list.reduce((a, r) => a + Number(r.amount), 0)
+    const from = splitsAsc[sheetNo - 2]?.created_at || null // Bagi 2 yang membuka lembar ini
+    const close = splitsAsc[sheetNo - 1] || null // Bagi 2 yang menutup lembar ini (null = berjalan)
+    const edited = list.filter((r) => r.edited_at).length
+    return { no: sheetNo, count: list.length, total, from, close, edited }
+  }, [rows, sheetNo, sheetOf, splitsAsc])
+  const currentTotal = useMemo(() => rows.filter((r) => sheetOf(r) === currentSheet).reduce((a, r) => a + Number(r.amount), 0), [rows, sheetOf, currentSheet])
+
   // Nama pencatat: cocokkan ID akun (created_by) dengan user Supabase
   const nameOf = (row) => {
     const o = directory.find((d) => (row?.created_by && d.id === row.created_by) ||
       (row?.created_by_email && d.email.toLowerCase() === row.created_by_email.toLowerCase()))
     return o?.name || (row?.created_by_email ? row.created_by_email.split('@')[0] : '–')
   }
+  const nameOfId = (id) => (id ? nameOf({ created_by: id }) : 'owner')
   const myName = nameOf({ created_by: session?.user?.id, created_by_email: session?.user?.email })
 
   // Transaksi yang dibuat sebelum Bagi 2 terakhir sudah ikut dibagi → tidak bisa dihapus
@@ -214,7 +236,7 @@ export default function Dashboard() {
     setRows((list) => list.map((r) => (r.id === row.id ? { ...r, [field]: value, [by]: value ? session?.user?.id : null } : r)))
     try {
       const updated = await setTxStatus(row.id, field, value)
-      setRows((list) => list.map((r) => (r.id === row.id ? updated : r)))
+      setRows((list) => list.map((r) => (r.id === row.id ? { ...r, ...updated } : r)))
     } catch (e) {
       setRows((list) => list.map((r) => (r.id === row.id ? row : r)))
       setError('Gagal mengubah status: ' + e.message)
@@ -228,7 +250,7 @@ export default function Dashboard() {
     myId: session?.user?.id,
     busy: statusBusy,
     onToggle: toggleStatus,
-    nameOfId: (id) => nameOf({ created_by: id }),
+    nameOfId,
   })
 
   async function handleDelete(row) {
@@ -245,8 +267,8 @@ export default function Dashboard() {
   function exportCsv() {
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const lines = [
-      ['Tanggal', 'Username', 'Nominal', 'Robux', 'Catatan', 'Ada bukti', 'Dicatat oleh', 'Uang masuk', 'Diproses', 'Metode', 'Metode bayar'].join(','),
-      ...filtered.map((r) => [r.purchase_date, esc(r.buyer_username), r.amount, r.robux, esc(r.notes), r.proof_path ? 'ya' : 'tidak', esc(nameOf(r)), r.payment_verified ? 'ya' : 'belum', r.processed ? 'ya' : 'belum', r.via === 'username' ? 'Via Username' : 'Via Payouts', methodOf(r) === 'qris' ? 'QRIS' : 'Transfer Bank'].join(',')),
+      ['Tanggal', 'Username', 'Nominal', 'Robux', 'Catatan', 'Ada bukti', 'Dicatat oleh', 'Uang masuk', 'Diproses', 'Metode', 'Metode bayar', 'Lembar', 'Diedit oleh'].join(','),
+      ...filtered.map((r) => [r.purchase_date, esc(r.buyer_username), r.amount, r.robux, esc(r.notes), r.proof_path ? 'ya' : 'tidak', esc(nameOf(r)), r.payment_verified ? 'ya' : 'belum', r.processed ? 'ya' : 'belum', r.via === 'username' ? 'Via Username' : 'Via Payouts', methodOf(r) === 'qris' ? 'QRIS' : 'Transfer Bank', sheetOf(r), r.edited_at ? esc(nameOfId(r.edited_by)) : ''].join(',')),
     ]
     const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
@@ -281,6 +303,7 @@ export default function Dashboard() {
   }
 
   const busy = loading || owner === null
+  const statTag = [sheetNo ? `Lembar #${sheetNo}` : '', month ? 'bulan ini' : ''].filter(Boolean).join(' · ')
 
   return (
     <div className="min-h-screen bg-gold-page">
@@ -302,11 +325,11 @@ export default function Dashboard() {
 
         {/* Ringkasan */}
         <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4" aria-label="Ringkasan">
-          <Stat label="Total nominal" value={rupiah(stats.omzet)} accent month={month} />
-          <Stat label="Robux terjual" value={`R$ ${num(stats.robux)}`} month={month} />
-          <Stat label="Jumlah transaksi" value={num(stats.count)} month={month} />
+          <Stat label="Total nominal" value={rupiah(stats.omzet)} accent tag={statTag} />
+          <Stat label="Robux terjual" value={`R$ ${num(stats.robux)}`} tag={statTag} />
+          <Stat label="Jumlah transaksi" value={num(stats.count)} tag={statTag} />
           <Stat label="Rata-rata / 1.000 R$" value={stats.robux ? rupiah(stats.rate) : '–'}
-            sub={stats.robux ? 'Total nominal ÷ Robux × 1.000' : 'Muncul setelah ada transaksi'} month={month} />
+            sub={stats.robux ? 'Total nominal ÷ Robux × 1.000' : 'Muncul setelah ada transaksi'} tag={statTag} />
 
           {/* Saldo: total nominal yang belum dibagi */}
           <div className="col-span-2 lg:col-span-1 rounded-xl p-4 sm:p-5 bg-gradient-to-br from-[#2a2110] via-surface to-surface border border-gold/60 shadow-xl shadow-black/30 flex flex-col">
@@ -339,6 +362,16 @@ export default function Dashboard() {
               <label className="label" htmlFor="q">Cari</label>
               <input id="q" type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Username, display name, atau catatan"
                 className="field py-2" />
+            </div>
+            <div className="flex-1 sm:flex-none">
+              <label className="label" htmlFor="sheet">Lembar</label>
+              <select id="sheet" value={sheet} onChange={(e) => setSheet(e.target.value)} className="field py-2 w-full sm:w-auto pr-8">
+                <option value="current">📄 Lembar #{currentSheet} · berjalan</option>
+                {splitsAsc.map((s, i) => splitsAsc.length - i).map((n) => (
+                  <option key={n} value={String(n)}>🗂️ Lembar #{n} · ditutup {fmtShort(splitsAsc[n - 1].created_at)}</option>
+                ))}
+                <option value="all">Semua lembar</option>
+              </select>
             </div>
             <div className="w-full sm:w-auto">
               <label className="label" htmlFor="month">Bulan</label>
@@ -380,6 +413,8 @@ export default function Dashboard() {
 
           {error && <p role="alert" className="m-4 sm:m-5 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">{error}</p>}
 
+          {sheetInfo && !busy && <SheetSummary info={sheetInfo} saldo={saldo} currentTotal={currentTotal} />}
+
           {/* Tabel (desktop) */}
           <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-[15px]">
@@ -400,9 +435,9 @@ export default function Dashboard() {
                 {!busy && shown.map((r) => (
                   <tr key={r.id} className="border-b border-line last:border-0 hover:bg-raised/60 transition-colors">
                     <td className="py-3.5 pl-5 pr-3 whitespace-nowrap text-muted tabular-nums">{fmtDate(r.purchase_date)}</td>
-                    <td className="py-3.5 px-3"><Buyer r={r} /><ViaBadge via={r.via} /></td>
+                    <td className="py-3.5 px-3"><Buyer r={r} /><ViaBadge via={r.via} />{!sheetNo && <SheetBadge no={sheetOf(r)} current={currentSheet} />}<EditedBadge r={r} nameOfId={nameOfId} /></td>
                     <td className="py-3.5 px-3 text-right whitespace-nowrap tabular-nums text-gold-soft">R$ {num(r.robux)}</td>
-                    <td className="py-3.5 px-3 text-right whitespace-nowrap tabular-nums font-semibold">{rupiah(r.amount)}</td>
+                    <td className="py-3.5 px-3 text-right whitespace-nowrap tabular-nums font-semibold">{rupiah(r.amount)}<OriginalAmount r={r} /></td>
                     <td className="py-3.5 px-3"><Thumb row={r} url={urls[r.proof_path]} onOpen={setViewing} /></td>
                     <td className="py-3.5 px-3 whitespace-nowrap"><Recorder name={nameOf(r)} /></td>
                     <td className="py-3.5 pr-5 text-right whitespace-nowrap">
@@ -428,8 +463,8 @@ export default function Dashboard() {
                 <Thumb row={r} url={urls[r.proof_path]} onOpen={setViewing} />
                 <div className="flex-1 min-w-0">
                   <div className="flex justify-between gap-3">
-                    <div className="min-w-0"><Buyer r={r} compact /><ViaBadge via={r.via} /></div>
-                    <p className="font-semibold whitespace-nowrap tabular-nums">{rupiah(r.amount)}</p>
+                    <div className="min-w-0"><Buyer r={r} compact /><ViaBadge via={r.via} />{!sheetNo && <SheetBadge no={sheetOf(r)} current={currentSheet} />}<EditedBadge r={r} nameOfId={nameOfId} /></div>
+                    <p className="font-semibold whitespace-nowrap tabular-nums text-right">{rupiah(r.amount)}<OriginalAmount r={r} /></p>
                   </div>
                   <p className="text-sm text-muted tabular-nums">{fmtDate(r.purchase_date)} · <span className="text-gold-soft">R$ {num(r.robux)}</span></p>
                   <p className="text-[13px] text-muted mt-0.5">Dicatat oleh <span className="text-fg font-semibold">{nameOf(r)}</span></p>
@@ -574,10 +609,10 @@ function Recorder({ name }) {
   )
 }
 
-function Stat({ label, value, sub, accent, month }) {
+function Stat({ label, value, sub, accent, tag }) {
   return (
     <div className={`card p-4 sm:p-5 shadow-xl shadow-black/30 ${accent ? 'border-gold/50' : ''}`}>
-      <p className="text-[13px] text-muted">{label}{month && <span className="text-gold"> · bulan ini</span>}</p>
+      <p className="text-[13px] text-muted">{label}{tag && <span className="text-gold"> · {tag}</span>}</p>
       <p className={`font-display font-bold mt-2 tabular-nums tracking-tight break-words ${accent ? 'text-yellow text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'}`}>{value}</p>
       {sub && <p className="text-[13px] text-muted mt-1">{sub}</p>}
     </div>
@@ -597,4 +632,100 @@ function Thumb({ row, url, onOpen }) {
 
 function Empty({ filtered }) {
   return filtered ? 'Tidak ada transaksi yang cocok dengan filter.' : 'Belum ada transaksi. Klik "Transaksi baru" untuk mencatat yang pertama.'
+}
+
+const fmtShort = (iso) => new Date(iso).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })
+const fmtFull = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+
+/** Ringkasan lembar: periode, total, dan (kalau sudah ditutup) berapa yang dibagi */
+function SheetSummary({ info, saldo, currentTotal }) {
+  const { no, count, total, from, close, edited } = info
+  const diff = close ? total - Number(close.amount) : 0
+  const carry = saldo - currentTotal // sisa dari lembar lama (pembulatan / edit setelah dibagi)
+  return (
+    <div className={`mx-4 sm:mx-5 mt-4 rounded-xl border px-4 py-3.5 ${close ? 'border-line-strong bg-raised/40' : 'border-gold/50 bg-gold/5'}`}>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+        <p className="font-display font-bold text-lg tracking-tight">
+          {close ? '🗂️' : '📄'} Lembar #{no}
+          <span className={`ml-2 align-middle rounded-md px-2 py-0.5 text-[11px] font-bold ${close ? 'bg-line text-muted' : 'bg-ok/15 text-ok'}`}>
+            {close ? `Ditutup Bagi 2 #${no}` : 'Berjalan'}
+          </span>
+        </p>
+        <p className="text-[13px] text-muted">
+          {from ? `Sejak ${fmtFull(from)}` : 'Dari transaksi pertama'} {close ? `– ${fmtFull(close.created_at)}` : '– sekarang'}
+        </p>
+      </div>
+      <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+        <div><dt className="text-[12px] text-muted">Transaksi</dt><dd className="font-semibold tabular-nums">{num(count)}{edited > 0 && <span className="text-gold-soft font-normal"> · {edited} diedit</span>}</dd></div>
+        <div><dt className="text-[12px] text-muted">Total nominal lembar</dt><dd className="font-semibold tabular-nums text-yellow">{rupiah(total)}</dd></div>
+        {close ? (
+          <>
+            <div><dt className="text-[12px] text-muted">Dibagi saat Bagi 2 #{no}</dt><dd className="font-semibold tabular-nums">{rupiah(close.amount)} <span className="text-muted font-normal">({rupiah(close.share)}/owner)</span></dd></div>
+            <div><dt className="text-[12px] text-muted">Selisih</dt>
+              <dd className={`font-semibold tabular-nums ${diff ? 'text-gold-soft' : 'text-ok'}`}>{diff ? `${diff > 0 ? '+' : ''}${rupiah(diff)}` : 'Pas ✓'}</dd></div>
+          </>
+        ) : (
+          <>
+            <div><dt className="text-[12px] text-muted">Sisa / penyesuaian lembar lama</dt><dd className="font-semibold tabular-nums">{carry ? `${carry > 0 ? '+' : ''}${rupiah(carry)}` : 'Rp0'}</dd></div>
+            <div><dt className="text-[12px] text-muted">Saldo (siap Bagi 2)</dt><dd className="font-semibold tabular-nums text-yellow">{rupiah(saldo)}</dd></div>
+          </>
+        )}
+      </dl>
+      <p className="text-[12px] text-muted mt-2.5">
+        {close
+          ? diff ? 'Selisih muncul dari pembulatan Rp1 atau edit nominal setelah lembar ini dibagi. Selisih itu otomatis masuk ke saldo lembar berjalan.' : 'Total lembar ini sama dengan yang dibagi.'
+          : 'Saldo = total lembar berjalan + sisa/penyesuaian lembar lama. Edit nominal di lembar mana pun langsung mengubah saldo.'}
+      </p>
+    </div>
+  )
+}
+
+function SheetBadge({ no, current }) {
+  return (
+    <span className={`mt-1 ml-1 inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-bold ${no === current ? 'bg-ok/15 text-ok' : 'bg-line text-muted'}`}
+      title={no === current ? 'Lembar berjalan (belum dibagi)' : `Sudah dibagi di Bagi 2 #${no}`}>
+      {no === current ? '📄' : '🗂️'} Lembar #{no}
+    </span>
+  )
+}
+
+const EDIT_LABEL = { amount: 'Nominal', robux: 'Robux', buyer_username: 'Username', purchase_date: 'Tanggal', via: 'Kategori', notes: 'Catatan' }
+const editValue = (k, v) => (v == null || v === '' ? '–' : k === 'amount' ? rupiah(v) : k === 'robux' ? `R$ ${num(v)}` : k === 'via' ? (v === 'username' ? 'Via Username' : 'Via Payouts') : String(v))
+const editsOf = (r) => [...(r.robux_transaction_edits || [])].sort((a, b) => (a.edited_at < b.edited_at ? -1 : 1))
+
+/** Tanda "Diedit oleh", detail perubahan saat diarahkan / diklik */
+function EditedBadge({ r, nameOfId }) {
+  if (!r.edited_at) return null
+  const hist = editsOf(r)
+  const detail = hist.map((e) => `${fmtFull(e.edited_at)} · ${nameOfId(e.edited_by)}\n` + Object.entries(e.changes || {})
+    .map(([k, v]) => (k === 'proof' ? '  Foto bukti diganti' : `  ${EDIT_LABEL[k] || k}: ${editValue(k, v[0])} → ${editValue(k, v[1])}`)).join('\n')).join('\n\n')
+  return (
+    <details className="mt-1 ml-1 inline-block align-top">
+      <summary title={detail || undefined}
+        className="list-none cursor-pointer inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-bold bg-[#3a2a12] text-gold-soft hover:text-yellow">
+        ✏️ Diedit {nameOfId(r.edited_by)}{r.edit_count > 1 ? ` · ${r.edit_count}×` : ''}
+      </summary>
+      {hist.length > 0 && (
+        <div className="mt-1.5 rounded-lg border border-line-strong bg-raised px-3 py-2 text-[12px] font-normal text-left space-y-1.5 max-w-[20rem]">
+          {hist.map((e) => (
+            <div key={e.id}>
+              <p className="text-muted">{fmtFull(e.edited_at)} · <b className="text-fg">{nameOfId(e.edited_by)}</b></p>
+              {Object.entries(e.changes || {}).map(([k, v]) => (
+                <p key={k} className="whitespace-normal break-words">
+                  {k === 'proof' ? 'Foto bukti diganti' : <>{EDIT_LABEL[k] || k}: <span className="line-through text-muted">{editValue(k, v[0])}</span> → <b className="text-yellow">{editValue(k, v[1])}</b></>}
+                </p>
+              ))}
+            </div>
+          ))}
+        </div>
+      )}
+    </details>
+  )
+}
+
+/** Nominal semula kalau nominal pernah diedit */
+function OriginalAmount({ r }) {
+  const first = editsOf(r).find((e) => e.changes?.amount)
+  if (!first || Number(first.changes.amount[0]) === Number(r.amount)) return null
+  return <span className="block text-[12px] font-normal text-muted line-through" title="Nominal sebelum diedit">{rupiah(first.changes.amount[0])}</span>
 }

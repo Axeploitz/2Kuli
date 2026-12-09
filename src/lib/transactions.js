@@ -19,13 +19,14 @@ function friendly(error) {
 const BUCKET = 'bukti'
 
 export async function listTransactions() {
-  const { data, error } = await supabase
-    .from(TABLE)
-    .select('*')
+  // Ikut ambil riwayat edit (migrasi 018); kalau belum ada, tanpa riwayat
+  const q = (sel) => supabase.from(TABLE).select(sel)
     .order('purchase_date', { ascending: false })
     .order('created_at', { ascending: false })
-  if (error) throw error
-  return data
+  let res = await q('*, robux_transaction_edits(*)')
+  if (res.error && /robux_transaction_edits/.test(res.error.message)) res = await q('*')
+  if (res.error) throw res.error
+  return res.data
 }
 
 // URL sementara (1 jam) untuk foto di bucket private

@@ -7,14 +7,22 @@ function friendly(error) {
   return error
 }
 
-/** { open: boolean, updated_at, updated_by } */
-export async function getTopupStatus() {
-  const { data, error } = await supabase.from('app_settings').select('*').eq('key', 'topup_open').maybeSingle()
+/**
+ * Saklar buka/tutup yang dibaca bot Discord secara realtime.
+ *   'topup_open'          : tiket topup (= /opentopup /closetopup)
+ *   'topup_username_open' : layanan Via Username (= /bukausn /tutupusn)
+ * return { open: boolean, updated_at, updated_by }
+ */
+export async function getOpenStatus(key = 'topup_open') {
+  const { data, error } = await supabase.from('app_settings').select('*').eq('key', key).maybeSingle()
   if (error) throw friendly(error)
   return { open: data ? data.value !== false : true, updated_at: data?.updated_at, updated_by: data?.updated_by }
 }
 
-export async function setTopupOpen(open) {
-  const { error } = await supabase.from('app_settings').upsert({ key: 'topup_open', value: open })
+export async function setOpen(key, open) {
+  const { error } = await supabase.from('app_settings').upsert({ key, value: open })
   if (error) throw friendly(error)
 }
+
+export const getTopupStatus = () => getOpenStatus('topup_open')
+export const setTopupOpen = (open) => setOpen('topup_open', open)

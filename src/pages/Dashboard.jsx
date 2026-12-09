@@ -317,6 +317,7 @@ export default function Dashboard() {
           </div>
           <div className="flex flex-wrap items-start gap-3">
             <TopupToggle nameOfId={(id) => nameOf({ created_by: id })} />
+            <TopupToggle kind="username" nameOfId={(id) => nameOf({ created_by: id })} />
             <button onClick={() => setEditing('new')} className="btn-dark px-5 py-3">
               <span className="text-lg leading-none -mt-0.5">+</span> Transaksi baru
             </button>

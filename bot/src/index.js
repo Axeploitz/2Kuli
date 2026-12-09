@@ -1569,6 +1569,16 @@ async function startTesti(interaction) {
   if (!OWNER_IDS.includes(interaction.user.id)) return interaction.reply(ephemeral(bi('🔒 Hanya owner yang bisa memakai /testi.', '🔒 Only owners can use /testi.')))
   const buyerId = ticketOwnerId(interaction.channel)
   if (!buyerId) return interaction.reply(ephemeral(bi('Pakai /testi di dalam channel tiket buyer.', 'Use /testi inside a buyer ticket channel.')))
+  // Pesan /testi sebelumnya dihapus → batalkan permintaan lama supaya /testi bisa dikirim ulang
+  const old = pendingTesti.get(interaction.channel.id)
+  if (old && old.messageId && !old.done) {
+    const still = await interaction.channel.messages.fetch(old.messageId).catch((e) => (e.code === 10008 ? null : true))
+    if (still === null) {
+      clearTimeout(old.timer)
+      old.done = true
+      pendingTesti.delete(interaction.channel.id)
+    }
+  }
   if (pendingTesti.has(interaction.channel.id)) return interaction.reply(ephemeral(bi('Permintaan testimoni di tiket ini masih berjalan.', 'A testimonial request is already running in this ticket.')))
   if (testiPosted.has(interaction.channel.id)) return interaction.reply(ephemeral(bi('Testimoni tiket ini sudah terkirim.', 'This ticket\'s testimonial was already posted.')))
 

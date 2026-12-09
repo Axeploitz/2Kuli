@@ -19,6 +19,9 @@ import { supabase } from '../lib/supabase'
 
 const PAGE_SIZE = 20
 
+// Metode bayar dari catatan bot ("… · QRIS" / "… · Transfer bank"); tanpa keterangan dianggap transfer bank
+const methodOf = (r) => (/\bqris\b/i.test(r.notes || '') ? 'qris' : 'bank')
+
 const SORTS = {
   'date-desc': { label: 'Terbaru', fn: (a, b) => b.purchase_date.localeCompare(a.purchase_date) || b.created_at.localeCompare(a.created_at) },
   'date-asc': { label: 'Terlama', fn: (a, b) => a.purchase_date.localeCompare(b.purchase_date) || a.created_at.localeCompare(b.created_at) },
@@ -48,6 +51,7 @@ export default function Dashboard() {
   const [q, setQ] = useState('')
   const [sort, setSort] = useState('date-desc')
   const [viaFilter, setViaFilter] = useState('') // '' | payout | username
+  const [methodFilter, setMethodFilter] = useState('') // '' | qris | bank
   const [page, setPage] = useState(1)
 
   const [editing, setEditing] = useState(null) // null | 'new' | row
@@ -101,7 +105,7 @@ export default function Dashboard() {
     return () => { clearTimeout(t); supabase.removeChannel(ch) }
   }, [owner, load])
 
-  useEffect(() => { setPage(1) }, [month, q, sort, viaFilter])
+  useEffect(() => { setPage(1) }, [month, q, sort, viaFilter, methodFilter])
 
   useEffect(() => {
     if (!notice) return
@@ -114,9 +118,10 @@ export default function Dashboard() {
     return rows
       .filter((r) => (!month || r.purchase_date.startsWith(month)))
       .filter((r) => (!viaFilter || (r.via || 'payout') === viaFilter))
+      .filter((r) => (!methodFilter || methodOf(r) === methodFilter))
       .filter((r) => (!needle || r.buyer_username.toLowerCase().includes(needle) || (r.buyer_display_name || '').toLowerCase().includes(needle) || (r.notes || '').toLowerCase().includes(needle)))
       .sort(SORTS[sort].fn)
-  }, [rows, month, q, sort, viaFilter])
+  }, [rows, month, q, sort, viaFilter, methodFilter])
 
   const stats = useMemo(() => {
     const omzet = filtered.reduce((a, r) => a + Number(r.amount), 0)
@@ -240,8 +245,8 @@ export default function Dashboard() {
   function exportCsv() {
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const lines = [
-      ['Tanggal', 'Username', 'Nominal', 'Robux', 'Catatan', 'Ada bukti', 'Dicatat oleh', 'Uang masuk', 'Diproses', 'Metode'].join(','),
-      ...filtered.map((r) => [r.purchase_date, esc(r.buyer_username), r.amount, r.robux, esc(r.notes), r.proof_path ? 'ya' : 'tidak', esc(nameOf(r)), r.payment_verified ? 'ya' : 'belum', r.processed ? 'ya' : 'belum', r.via === 'username' ? 'Via Username' : 'Via Payouts'].join(',')),
+      ['Tanggal', 'Username', 'Nominal', 'Robux', 'Catatan', 'Ada bukti', 'Dicatat oleh', 'Uang masuk', 'Diproses', 'Metode', 'Metode bayar'].join(','),
+      ...filtered.map((r) => [r.purchase_date, esc(r.buyer_username), r.amount, r.robux, esc(r.notes), r.proof_path ? 'ya' : 'tidak', esc(nameOf(r)), r.payment_verified ? 'ya' : 'belum', r.processed ? 'ya' : 'belum', r.via === 'username' ? 'Via Username' : 'Via Payouts', methodOf(r) === 'qris' ? 'QRIS' : 'Transfer Bank'].join(',')),
     ]
     const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
@@ -348,6 +353,14 @@ export default function Dashboard() {
                 <option value="">Semua</option>
                 <option value="payout">🏛️ Via Payouts</option>
                 <option value="username">👤 Via Username</option>
+              </select>
+            </div>
+            <div className="flex-1 sm:flex-none">
+              <label className="label" htmlFor="method">Metode bayar</label>
+              <select id="method" value={methodFilter} onChange={(e) => setMethodFilter(e.target.value)} className="field py-2 w-full sm:w-auto pr-8">
+                <option value="">Semua</option>
+                <option value="qris">📱 QRIS</option>
+                <option value="bank">🏦 Transfer Bank</option>
               </select>
             </div>
             <div className="flex-1 sm:flex-none">

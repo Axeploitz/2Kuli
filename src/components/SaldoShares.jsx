@@ -25,7 +25,8 @@ export default function SaldoShares({ splits, directory, rows, loading, myId, ac
     <section className="mt-4" aria-label="Bagian tiap owner">
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 sm:gap-4">
         {owners.map(({ owner: o, acc }) => {
-          const mine = rows.filter((r) => acc && r.created_by === acc.id)
+          // Transaksi yang sudah diceklis "Diproses" oleh owner ini
+          const mine = rows.filter((r) => acc && r.processed && r.processed_by === acc.id)
           const mineAmount = mine.reduce((a, r) => a + Number(r.amount), 0)
           const received = splits.filter((s) => ackOf(s, acc)).reduce((a, s) => a + Number(s.share), 0)
           const pending = splits.filter((s) => !ackOf(s, acc)).reduce((a, s) => a + Number(s.share), 0)
@@ -56,10 +57,10 @@ export default function SaldoShares({ splits, directory, rows, loading, myId, ac
                 {/* Ceklis bagi 2 terakhir: hanya bisa oleh akun owner ini */}
                 {last && (
                   <button type="button" role="checkbox" aria-checked={!!lastAck}
-                    disabled={!isMe || busy || !acc}
-                    onClick={() => onAck(last, !lastAck)}
-                    title={isMe ? (lastAck ? 'Klik untuk membatalkan ceklis' : 'Tandai bagian ini sudah kamu terima') : `Hanya ${o.name} yang bisa menceklis bagian ini`}
-                    className={`mt-3 w-full flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors disabled:cursor-not-allowed ${
+                    disabled={!isMe || busy || !acc || !!lastAck}
+                    onClick={() => { if (!lastAck) onAck(last, true) }}
+                    title={isMe ? (lastAck ? 'Sudah diceklis, tidak bisa dibatalkan' : 'Tandai bagian ini sudah kamu terima') : `Hanya ${o.name} yang bisa menceklis bagian ini`}
+                    className={`mt-3 w-full flex items-center gap-3 rounded-lg border px-3 py-2.5 text-left transition-colors ${lastAck ? 'cursor-default' : 'disabled:cursor-not-allowed'} ${
                       lastAck ? 'border-ok/50 bg-ok/10' : isMe ? 'border-gold/60 bg-gold/5 hover:bg-gold/10' : 'border-line-strong'} ${busy ? 'opacity-60' : ''}`}>
                     <span aria-hidden="true" className={`grid place-items-center w-5 h-5 rounded-md border shrink-0 ${lastAck ? 'bg-ok border-ok' : 'border-line-strong'}`}>
                       {lastAck && <svg viewBox="0 0 20 20" fill="currentColor" className="w-3.5 h-3.5 text-bg"><path fillRule="evenodd" d="M16.7 5.3a1 1 0 0 1 0 1.4l-7.5 7.5a1 1 0 0 1-1.4 0L3.3 9.7a1 1 0 1 1 1.4-1.4l3.8 3.8 6.8-6.8a1 1 0 0 1 1.4 0Z" clipRule="evenodd" /></svg>}
@@ -72,14 +73,14 @@ export default function SaldoShares({ splits, directory, rows, loading, myId, ac
                         {lastAck ? `Diceklis ${fmtTime(lastAck.acked_at)}` : `Bagi 2 terakhir · ${fmtTime(last.created_at)}`}
                       </span>
                     </span>
-                    {!isMe && (
+                    {!isMe && !lastAck && (
                       <svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" className="w-3.5 h-3.5 text-muted shrink-0"><path fillRule="evenodd" d="M10 2a4 4 0 0 0-4 4v2H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1h-1V6a4 4 0 0 0-4-4Zm2 6V6a2 2 0 1 0-4 0v2h4Z" clipRule="evenodd" /></svg>
                     )}
                   </button>
                 )}
 
                 <div className="mt-3 pt-3 border-t border-line flex justify-between gap-2 text-[13px]">
-                  <span className="text-muted">Transaksi dicatat</span>
+                  <span className="text-muted">Diproses</span>
                   <span className="tabular-nums font-semibold">{num(mine.length)} · {rupiah(mineAmount)}</span>
                 </div>
               </div>

@@ -354,7 +354,7 @@ export default function Dashboard() {
         <SaldoShares splits={splits} directory={directory} rows={rows} loading={busy} onUndo={handleUndoSplit} nameOf={nameOf}
           myId={session?.user?.id} ackBusy={ackBusy} onAck={handleAck} />
 
-        <TopBuyers rows={filtered} month={month} loading={busy} />
+        <TopBuyers rows={rows} loading={busy} />
 
         {/* Data */}
         <section className="card mt-8 shadow-2xl shadow-black/40">

@@ -2,24 +2,35 @@ import { num, rupiah } from '../lib/format'
 import { cachedProfile } from '../lib/roblox'
 import RobloxAvatar from './RobloxAvatar'
 
-const keyOf = (r) => (r.buyer_user_id ? `id:${r.buyer_user_id}` : `u:${String(r.buyer_username).toLowerCase()}`)
+const robloxKey = (r) => (r.buyer_user_id ? `id:${r.buyer_user_id}` : `u:${String(r.buyer_username).toLowerCase()}`)
 
-// Kelompokkan transaksi per buyer, urutkan dari total nominal terbesar
+// Sama dengan Top Spender di Discord: semua transaksi (total sepanjang waktu), akun Roblox milik
+// member Discord yang sama digabung, urut total nominal → Robux → yang lebih dulu mencapai.
 export function rankBuyers(rows, limit = 5) {
+  const robloxToDiscord = new Map()
+  for (const r of rows) if (r.buyer_discord_id) robloxToDiscord.set(robloxKey(r), r.buyer_discord_id)
   const map = new Map()
   for (const r of rows) {
-    const k = keyOf(r)
-    const g = map.get(k) || { key: k, sample: r, amount: 0, robux: 0, count: 0, last: r.purchase_date }
-    g.amount += Number(r.amount)
-    g.robux += Number(r.robux)
+    const discordId = r.buyer_discord_id || robloxToDiscord.get(robloxKey(r))
+    const k = discordId ? `d:${discordId}` : `r:${robloxKey(r)}`
+    const g = map.get(k) || { key: k, amount: 0, robux: 0, count: 0, last: null, accounts: new Map() }
+    g.amount += Number(r.amount) || 0
+    g.robux += Number(r.robux) || 0
     g.count += 1
-    if (r.purchase_date > g.last) { g.last = r.purchase_date; g.sample = r }
+    if (!g.last || r.created_at > g.last) g.last = r.created_at
+    const a = g.accounts.get(robloxKey(r)) || { sample: r, robux: 0 }
+    a.robux += Number(r.robux) || 0
+    if (r.purchase_date >= a.sample.purchase_date) a.sample = r
+    g.accounts.set(robloxKey(r), a)
     map.set(k, g)
   }
-  return [...map.values()].sort((a, b) => b.amount - a.amount || b.robux - a.robux).slice(0, limit)
+  return [...map.values()]
+    .map((g) => ({ ...g, sample: [...g.accounts.values()].sort((a, b) => b.robux - a.robux)[0].sample }))
+    .sort((a, b) => b.amount - a.amount || b.robux - a.robux || String(a.last).localeCompare(String(b.last)))
+    .slice(0, limit)
 }
 
-export default function TopBuyers({ rows, month, loading }) {
+export default function TopBuyers({ rows, loading }) {
   const top = rankBuyers(rows)
 
   return (
@@ -29,7 +40,7 @@ export default function TopBuyers({ rows, month, loading }) {
           <p className="eyebrow mb-1">Peringkat</p>
           <h2 id="top-title" className="font-display font-bold text-xl tracking-tight">Top buyer</h2>
         </div>
-        <p className="text-[13px] text-muted">{month ? 'Bulan yang dipilih' : 'Sepanjang waktu'} · berdasarkan total nominal</p>
+        <p className="text-[13px] text-muted">Total sepanjang waktu · sama dengan Top Spender Discord</p>
       </div>
 
       {loading ? (

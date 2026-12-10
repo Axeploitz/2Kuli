@@ -36,7 +36,7 @@ const OPEN = {
     'Prosesnya cepat, harganya bersahabat, dan admin siap bantu sampai beres! 🔥',
     'Aman, amanah, dan sudah banyak buyer yang puas. Giliran kamu sekarang! 🔥',
     'Cukup buka tiket, pilih jumlah, bayar, dan Robux langsung diproses! 🔥',
-    'Bisa bayar pakai transfer bank atau QRIS, gampang banget! 🔥',
+    'Bayar tinggal scan QRIS, semua e-wallet & m-banking bisa! 🔥',
     'Mulai dari 50 Robux aja, cocok buat yang mau coba dulu! 🔥',
     'Harga bersahabat, proses kilat, dijamin nggak bikin kantong bolong! 🔥',
     'Buyer dari luar negeri juga bisa, ada konversi kurs langsung di tiket! 🔥',

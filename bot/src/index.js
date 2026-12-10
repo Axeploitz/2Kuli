@@ -1119,7 +1119,7 @@ async function handleOrder(interaction) {
     await interaction.channel.setTopic(`${topic} · disc:${q.pct}${q.promo ? ` · ${promoToken(q.promo)}` : ''}`)
       .catch((e) => console.error('Gagal mengunci diskon di topic:', e.message))
     await lockUsernameButtons(interaction.channel)
-    return interaction.channel.send(paymentMessage(robloxId, robloxName, robux, via, q))
+    return interaction.channel.send(paymentDetailMessage('qris', robloxId, robloxName, robux, via, q)) // pembayaran hanya via QRIS
   }
   if (action === 'cancel') {
     return interaction.reply({
@@ -1147,7 +1147,6 @@ async function handleOrder(interaction) {
 const verifierMentions = () => PAYMENT_VERIFIER_IDS.map((id) => `<@${id}>`).join(' ')
 
 // Metode pembayaran
-const QRIS_ENABLED = /^(1|true|ya|yes)$/i.test(process.env.QRIS_ENABLED || '')
 const BANK = {
   name: process.env.BANK_NAME || '',
   number: process.env.BANK_ACCOUNT_NUMBER || '',
@@ -1156,32 +1155,7 @@ const BANK = {
 const METHOD_LABEL = { bank: 'Transfer bank', qris: 'QRIS' } // dipakai juga di catatan dashboard
 const methodLabel = (method) => (method === 'bank' ? L('Transfer bank', 'Bank transfer') : METHOD_LABEL[method] || method)
 
-/** Step 3a: pilih metode pembayaran */
-function paymentMessage(robloxId, robloxName, robux, via = 'payout', q = quote(robux, via)) {
-  const ids = `${robloxId}:${robloxName}:${robux}`
-  const embed = new EmbedBuilder()
-    .setColor(GOLD)
-    .setAuthor({ name: L('Langkah 3 · Pilih metode pembayaran', 'Step 3 · Choose payment method') })
-    .setTitle(`${L('Total bayar', 'Total')}: ${rupiah(q.price)}${dealSuffix(q)}`)
-    .setDescription(biLines([
-      `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
-      'Pilih metode pembayaran di bawah. Mau lihat harga dalam mata uang lain? Klik tombol mata uang.',
-      ...(QRIS_ENABLED ? [] : ['QRIS belum tersedia untuk saat ini.']),
-    ], [
-      `Order: **${robuxText(robux)}** for account **${robloxName}**`,
-      'Choose a payment method below. Want to see the price in another currency? Click a currency button.',
-      ...(QRIS_ENABLED ? [] : ['QRIS is not available at the moment.']),
-    ]))
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`pay:bank:${ids}`).setLabel(L('Transfer bank', 'Bank transfer')).setStyle(ButtonStyle.Primary).setEmoji('🏦'),
-    new ButtonBuilder().setCustomId(`pay:qris:${ids}`).setLabel(QRIS_ENABLED ? 'QRIS' : L('QRIS (segera hadir)', 'QRIS (coming soon)')).setStyle(ButtonStyle.Primary).setEmoji('📱')
-      .setDisabled(!QRIS_ENABLED),
-    new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
-  )
-  return { embeds: [embed], components: [row, currencyRow(q.price)], files: [], attachments: [] }
-}
-
-/** Step 3b: detail pembayaran sesuai metode */
+/** Step 3: detail pembayaran (sekarang selalu QRIS; cabang bank disimpan kalau nanti dibuka lagi) */
 function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout', q = quote(robux, via)) {
   const ids = `${robloxId}:${robloxName}:${robux}`
   const total = rupiah(q.price)
@@ -1234,7 +1208,6 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`pay:done:${ids}:${method}`).setLabel(L('Sudah bayar', 'I have paid')).setStyle(ButtonStyle.Success).setEmoji('✅'),
-    new ButtonBuilder().setCustomId(`pay:choose:${ids}`).setLabel(L('Ganti metode', 'Change method')).setStyle(ButtonStyle.Secondary).setEmoji('🔁'),
     new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
   return { embeds: [embed], components: [row, currencyRow(q.price)], files, attachments: [] }
@@ -1304,9 +1277,8 @@ async function handlePayment(interaction) {
   // Buyer memilih / mengganti metode pembayaran
   if (['bank', 'qris', 'choose'].includes(action)) {
     if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket yang bisa memilih metode pembayaran.', 'Only the ticket creator can choose the payment method.')))
-    if (action === 'qris' && !QRIS_ENABLED) return interaction.reply(ephemeral(bi('QRIS belum tersedia, silakan pakai transfer bank.', 'QRIS is not available yet, please use bank transfer.')))
-    if (action === 'choose') return interaction.update(paymentMessage(robloxId, robloxName, robux, via, q))
-    return interaction.update(paymentDetailMessage(action, robloxId, robloxName, robux, via, q))
+    // Tombol lama (Transfer bank / Ganti metode) dari pesan sebelum perubahan → langsung QRIS
+    return interaction.update(paymentDetailMessage('qris', robloxId, robloxName, robux, via, q))
   }
 
   // Buyer klik "Sudah bayar"

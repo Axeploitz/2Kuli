@@ -100,117 +100,12 @@ const CLOSE = {
   ],
 }
 
-// Versi Inggris (gaul) untuk #international-chat
-const OPEN_EN = {
-  title: [
-    '🛒 ROBUX SHOP IS OPEN, LET\'S GOOO!',
-    '🎉 TOPUP IS BACK, NO CAP!',
-    '💎 FRESH ROBUX JUST DROPPED!',
-    '🚀 2KULI TOPUP IS LIVE RN!',
-    '🔥 ROBUX TIME, PULL UP!',
-    '✨ YOUR ROBUX FIX IS HERE!',
-    '🟢 WE\'RE OPEN, COME GET YOUR ROBUX!',
-    '🎮 ROBUX READY TO SEND TODAY!',
-    '💰 BIG W: TOPUP IS OPEN!',
-    '🛍️ 2KULI ROBUX STORE IS UP!',
-    '⚡ ROBUX INCOMING, LET\'S GET IT!',
-    '🌟 NEW DAY, NEW ROBUX!',
-  ],
-  intro: [
-    'Need some Robux? Pull up to the 2Kuli Community, we got you! 💖',
-    'Eyeing that gamepass, limited, or fit? Your Robux is right here! 💖',
-    'Wishlist getting way too long? Time to cop it with 2Kuli! 💖',
-    'Running low on Robux before the grind? We\'re open and ready! 💖',
-    'Robux running dry? Don\'t stress, 2Kuli is back open! 💖',
-    'Wanna glow up your Roblox avatar? Top up with 2Kuli first! 💖',
-    'Big Roblox event going on? Don\'t miss out, top up now! 💖',
-    'For everyone asking "when open?": we\'re open, fr fr! 💖',
-    'Time to level up your Roblox account with 2Kuli! 💖',
-    'That dream gamepass is one step away, grab your Robux here! 💖',
-    'Treat your Roblox account today, you deserve it! 💖',
-    'Robux topup with zero hassle: open a ticket and follow the steps! 💖',
-  ],
-  pitch: [
-    'Cheap prices, safe process, and your wallet stays happy! 🔥',
-    'Fast process, friendly prices, and admins who help till it\'s done! 🔥',
-    'Safe, trusted, and tons of happy buyers already. Your turn! 🔥',
-    'Open a ticket, pick an amount, pay, and we start processing! 🔥',
-    'Pay from anywhere, the ticket shows your price in MYR, PHP, THB, SGD & USD! 🔥',
-    'Starts from just 50 Robux, perfect if you wanna try us first! 🔥',
-    'Friendly prices, lightning fast, zero stress. Lowkey the best deal! 🔥',
-    'International buyers welcome, live currency conversion right in the ticket! 🔥',
-    'Every order is tracked and processed one by one till it\'s done! 🔥',
-    'No long queues, order now while we\'re still open! 🔥',
-    'Trusted by tons of members, peep the testimonials yourself! 🔥',
-    'Transparent from start to finish, till the Robux hits your account! 🔥',
-  ],
-  order: ['🎫 Order now', '🎫 Open a ticket in', '🎫 Cop yours in', '🎫 Start your topup in'],
-  testi: ['💬 Check the reviews', '💬 See what buyers say', '💬 Proof & receipts', '💬 Buyer vibes'],
-}
-
-const CLOSE_EN = {
-  title: [
-    '🔒 TOPUP IS CLOSED FOR NOW!',
-    '🌙 2KULI TOPUP IS TAKING A BREAK!',
-    '😴 ADMINS ARE RESTING, TOPUP CLOSED!',
-    '🔴 ROBUX TOPUP IS CLOSED!',
-    '🛑 ROBUX ORDERS ARE PAUSED!',
-    '🌃 SEE YOU TOMORROW, ROBUX GANG!',
-    '💤 TOPUP IS ON A QUICK BREAK!',
-    '🔐 TOPUP CLOSED FOR TODAY!',
-    '🌌 2KULI TOPUP IS CLOSED, CYA!',
-    '⏸️ ROBUX TOPUP ON PAUSE!',
-    '🙏 THANK YOU, TOPUP IS CLOSED!',
-    '🌙 THAT\'S A WRAP FOR TODAY!',
-  ],
-  intro: [
-    'Robux topup at the 2Kuli Community is closed for now. 🙏',
-    'Topup tickets can\'t be opened for a bit, hang tight. 🙏',
-    'Admins are taking a breather, so Robux orders are paused. 🙏',
-    'That\'s it for today, thanks to everyone who ordered! 🙏',
-    'Taking a quick break so we can serve you even better next time. 🙏',
-    'Huge thanks to all of today\'s buyers, you guys are the GOAT! 🙏',
-    'Robux orders are closed for the moment. 🙏',
-    'Thanks for trusting 2Kuli today! Topup is closed for now. 🙏',
-    'Time for the admins to recharge, topup is paused. 🙏',
-    'Topup is closed, hope you enjoy the Robux you got today! 🙏',
-    'The topup panel is locked for now. 🙏',
-    'Today\'s topup session is over, catch you next time! 🙏',
-  ],
-  note: [
-    'Tickets that are already open will still be handled till they\'re done, no worries. ✅',
-    'Orders already in will be processed as usual, chill. ✅',
-    'Already paid? You\'re good, your Robux will still be sent. ✅',
-    'Buyers with an ongoing ticket will still be served till it\'s done. ✅',
-    'Confirmed orders keep moving like normal. ✅',
-    'Every order already in stays our top priority. ✅',
-  ],
-  outro: [
-    'Keep an eye on this channel, we\'ll let you know when we\'re back! 👀',
-    'Get your wishlist ready, tomorrow you just gotta order! 🛒',
-    'The ticket panel reopens automatically, don\'t miss it! ⏰',
-    'While you wait, peep the other buyers\' reviews. 💖',
-    'See you at the next topup session! 👋',
-    'Get some good rest, we\'re back at it tomorrow! 😴',
-    'Save that budget, Robux is coming back tomorrow! 💰',
-    'Can\'t wait to see your orders next session! 🚀',
-    'Thanks for being part of the 2Kuli Community! 💛',
-    'Turn on notifications so you don\'t miss the reopening! 🔔',
-  ],
-}
-
 const POOLS = {
   id: {
     open: OPEN, close: CLOSE,
     username: '👤 **Via Username juga buka!** Robux langsung dikirim ke akunmu, tanpa perlu join community.',
     discount: (d) => `🏷️ **Lagi DISKON ${d}%** untuk semua jumlah! Harga di tiket sudah otomatis terpotong.`,
     closeTesti: '💬 Testimoni buyer',
-  },
-  en: {
-    open: OPEN_EN, close: CLOSE_EN,
-    username: '👤 **Via Username is open too!** Robux goes straight to your account, no need to join the community.',
-    discount: (d) => `🏷️ **${d}% OFF** on every amount! The price in your ticket is already discounted.`,
-    closeTesti: '💬 Buyer reviews',
   },
 }
 
@@ -226,12 +121,12 @@ function choose(pool, last = {}) {
 
 /**
  * @param {'open'|'close'} kind
- * @param {{ lang?: 'id'|'en', ticket: string, testi: string, discount?: number, username?: boolean, last?: object }} opts
- *   bahasa, channel mention, diskon aktif, Via Username buka, indeks pengumuman sebelumnya (bahasa & jenis yang sama)
+ * @param {{ ticket: string, testi: string, discount?: number, username?: boolean, last?: object }} opts
+ *   channel mention, diskon aktif, Via Username buka, indeks pengumuman sebelumnya (jenis yang sama)
  * @returns {{ content: string, used: object }}
  */
-export function announcement(kind, { lang = 'id', ticket, testi, discount = 0, username = false, last } = {}) {
-  const P = POOLS[lang] || POOLS.id
+export function announcement(kind, { ticket, testi, discount = 0, username = false, last } = {}) {
+  const P = POOLS.id
   if (kind === 'open') {
     const pool = P.open
     const i = choose(pool, last)

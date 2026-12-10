@@ -11,11 +11,9 @@ import {
 import DashboardHeader from '../components/DashboardHeader'
 
 const fmtDateTime = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
-const EMPTY = { id: null, message: '', en: '', enFor: null, translator: null, images: [] } // images: [{ path, url }]
-const TRANSLATE_TIMEOUT = 45_000
+const EMPTY = { id: null, message: '', images: [] } // images: [{ path, url }]
 
 const STATUS = {
-  translate: { label: 'Menerjemahkan…', tone: 'bg-gold/15 text-gold-soft' },
   draft: { label: 'Draft', tone: 'bg-line text-muted' },
   pending: { label: 'Mengantre…', tone: 'bg-gold/15 text-gold-soft' },
   sending: { label: 'Mengirim…', tone: 'bg-gold/15 text-gold-soft' },
@@ -23,7 +21,6 @@ const STATUS = {
   partial: { label: 'Sebagian gagal', tone: 'bg-danger/15 text-danger' },
   failed: { label: 'Gagal', tone: 'bg-danger/15 text-danger' },
 }
-const TRANSLATOR = { claude: 'Claude AI', google: 'Google Translate' }
 
 export default function AnnounceAdmin() {
   useNoIndex()
@@ -38,7 +35,6 @@ export default function AnnounceAdmin() {
   const [notice, setNotice] = useState('')
   const [form, setForm] = useState(EMPTY)
   const [uploading, setUploading] = useState(0)
-  const [translating, setTranslating] = useState(false)
   const [sending, setSending] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const textRef = useRef(null)
@@ -67,35 +63,18 @@ export default function AnnounceAdmin() {
       .catch((e) => { setOwner(false); setLoading(false); setError(e.message) })
   }, [load])
 
-  // Realtime: hasil terjemahan & status kirim dari bot langsung muncul
+  // Realtime: status kirim dari bot langsung muncul
   useEffect(() => {
     if (!owner) return
     let t
     const ch = supabase.channel('announce-realtime')
-      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, (payload) => {
-        const row = payload.new
-        const f = formRef.current
-        if (row?.id && row.id === f.id && row.status === 'draft' && payload.old?.status !== 'draft') {
-          if (row.message_en) setForm((x) => (x.id === row.id ? { ...x, en: row.message_en, enFor: row.message, translator: row.translator } : x))
-          setTranslating(false)
-          if (row.error) setError('Terjemahan gagal: ' + row.error)
-        }
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'announcements' }, () => {
         clearTimeout(t)
         t = setTimeout(() => load(true), 400)
       })
       .subscribe()
     return () => { clearTimeout(t); supabase.removeChannel(ch) }
   }, [owner, load])
-
-  // Bot tidak menjawab (offline / migrasi belum dijalankan)
-  useEffect(() => {
-    if (!translating) return
-    const t = setTimeout(() => {
-      setTranslating(false)
-      setError('Bot belum mengirim terjemahan. Pastikan bot Discord online, lalu coba lagi. Kamu juga bisa menulis versi Inggris sendiri.')
-    }, TRANSLATE_TIMEOUT)
-    return () => clearTimeout(t)
-  }, [translating])
 
   useEffect(() => {
     if (!notice) return
@@ -106,7 +85,6 @@ export default function AnnounceAdmin() {
   const nameOfId = (id) => directory.find((d) => d.id === id)?.name || '–'
   const myName = directory.find((d) => d.id === session?.user?.id)?.name || ''
   const activeCodes = useMemo(() => codes.filter((c) => promoStatus(c, 0).key === 'active' || promoStatus(c, 0).key === 'scheduled'), [codes])
-  const stale = !!form.en && form.enFor != null && form.enFor.trim() !== form.message.trim()
   const busyAll = sending || uploading > 0
 
   // ---- Gambar ----
@@ -157,40 +135,20 @@ export default function AnnounceAdmin() {
     requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(start + text.length, start + text.length) })
   }
 
-  // ---- Terjemahkan (bot mengisi versi Inggris) ----
-  async function translate() {
-    const message = form.message.trim()
-    if (!message) return setError('Tulis pesannya dulu.')
-    setError('')
-    setTranslating(true)
-    try {
-      const values = { message, message_en: null, images: form.images.map((i) => i.path), status: 'translate', error: null }
-      const row = form.id ? await updateAnnouncement(form.id, values) : await createAnnouncement(values)
-      setForm((f) => ({ ...f, id: row.id }))
-    } catch (e) {
-      setTranslating(false)
-      setError(e.message)
-    }
-  }
-
   // ---- Kirim ----
   async function send() {
     const message = form.message.trim()
     if (!message) return setError('Tulis pesannya dulu.')
     if (uploading) return setError('Tunggu upload gambar selesai.')
-    const en = form.en.trim()
-    const extra = !en ? '\n\nVersi Inggris belum ada: bot akan menerjemahkan otomatis sebelum mengirim.'
-      : stale ? '\n\n⚠️ Pesan Indonesia sudah diubah setelah diterjemahkan. Versi Inggris yang lama tetap dipakai.' : ''
-    if (!window.confirm(`Kirim pengumuman ini ke Discord dengan tag @everyone?\n\n🇮🇩 Indonesia → #indo-chat & #cek-topup\n🌐 Inggris → #international-chat${form.images.length ? `\n🖼️ ${form.images.length} gambar` : ''}${extra}`)) return
+    if (!window.confirm(`Kirim pengumuman ini ke #indo-chat & #cek-topup dengan tag @everyone?${form.images.length ? `\n🖼️ ${form.images.length} gambar` : ''}`)) return
     setSending(true)
     setError('')
     try {
-      const values = { message, message_en: en || null, images: form.images.map((i) => i.path), status: 'pending', error: null, mention_everyone: true }
+      const values = { message, message_en: null, images: form.images.map((i) => i.path), status: 'pending', error: null, mention_everyone: true }
       if (form.id) await updateAnnouncement(form.id, values)
       else await createAnnouncement(values)
       form.images.forEach((i) => URL.revokeObjectURL(i.url))
       setForm(EMPTY)
-      setTranslating(false)
       setNotice('Pengumuman dikirim ke bot. Status terlihat di Riwayat.')
       load(true)
     } catch (e) {
@@ -202,7 +160,6 @@ export default function AnnounceAdmin() {
   function reset() {
     if ((form.message || form.images.length) && !window.confirm('Kosongkan form? Draft tetap tersimpan di Riwayat.')) return
     setForm(EMPTY)
-    setTranslating(false)
   }
 
   function reuse(a, asDraft) {
@@ -210,12 +167,8 @@ export default function AnnounceAdmin() {
     setForm({
       id: asDraft ? a.id : null,
       message: a.message,
-      en: a.message_en || '',
-      enFor: a.message_en ? a.message : null,
-      translator: a.translator,
       images: (a.images || []).map((path) => ({ path, url: urls[path] })),
     })
-    setTranslating(a.status === 'translate' && asDraft)
     window.scrollTo({ top: 0, behavior: 'smooth' })
   }
 
@@ -261,7 +214,7 @@ export default function AnnounceAdmin() {
           <p className="text-[12px] font-bold uppercase tracking-[0.16em] text-bg/60 mb-2">Pengumuman Discord</p>
           <h1 className="font-display font-extrabold text-3xl sm:text-4xl tracking-tight text-bg">Announce</h1>
           <p className="text-bg/70 mt-1.5 text-sm max-w-[66ch]">
-            Tulis dalam Bahasa Indonesia. Bot mengirim ke #indo-chat dan #cek-topup, lalu versi Inggris (diterjemahkan otomatis &amp; dirapikan) ke #international-chat. Semua dengan tag @everyone.
+            Bot mengirim pengumuman ke #indo-chat dan #cek-topup dengan tag @everyone.
           </p>
         </div>
 
@@ -272,7 +225,7 @@ export default function AnnounceAdmin() {
           <section className="card p-4 sm:p-6 shadow-2xl shadow-black/40 space-y-5" aria-label="Tulis pengumuman">
             <div>
               <div className="flex items-baseline justify-between gap-3">
-                <label className="label" htmlFor="a-msg">🇮🇩 Pesan (Bahasa Indonesia)</label>
+                <label className="label" htmlFor="a-msg">Pesan</label>
                 <span className={`text-[12px] tabular-nums ${count > MAX_LEN - 100 ? 'text-gold-soft' : 'text-muted'}`}>{count}/{MAX_LEN}</span>
               </div>
               <textarea id="a-msg" ref={textRef} rows={7} maxLength={MAX_LEN}
@@ -325,39 +278,17 @@ export default function AnnounceAdmin() {
               </div>
             </div>
 
-            {/* Versi Inggris */}
-            <div>
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="label mb-0" htmlFor="a-en">🌐 Versi Inggris <span className="font-normal text-muted/70">(#international-chat)</span></label>
-                <button type="button" onClick={translate} disabled={translating || !form.message.trim() || busyAll} className="btn-ghost py-1.5 px-3 text-sm">
-                  {translating ? <><Spinner /> Menerjemahkan…</> : form.en ? '🔄 Terjemahkan ulang' : '✨ Terjemahkan otomatis'}
-                </button>
-              </div>
-              <textarea id="a-en" rows={6} maxLength={MAX_LEN} disabled={translating}
-                placeholder="Klik “Terjemahkan otomatis”, atau biarkan kosong: bot menerjemahkan saat mengirim."
-                className="field mt-1.5 leading-relaxed resize-y min-h-[8rem] disabled:opacity-60"
-                value={form.en} onChange={(e) => setForm((f) => ({ ...f, en: e.target.value }))} />
-              <p className="text-[12px] text-muted mt-1">
-                {stale
-                  ? <span className="text-gold-soft">⚠️ Pesan Indonesia berubah setelah diterjemahkan. Klik “Terjemahkan ulang” supaya sama.</span>
-                  : form.translator ? `Diterjemahkan oleh ${TRANSLATOR[form.translator] || form.translator}. Boleh diedit sebelum dikirim.`
-                    : 'Grammar dirapikan otomatis. Kode voucher, harga, dan link tidak ikut diterjemahkan.'}
-              </p>
-            </div>
-
             <div className="flex flex-col-reverse sm:flex-row gap-3 pt-1">
               <button type="button" onClick={reset} disabled={busyAll} className="btn-ghost py-3 sm:flex-1">Kosongkan</button>
-              <button type="button" onClick={send} disabled={busyAll || translating || !form.message.trim()} className="btn-primary py-3 sm:flex-[2]">
-                {sending ? 'Mengirim…' : '📣 Kirim ke 3 channel'}
+              <button type="button" onClick={send} disabled={busyAll || !form.message.trim()} className="btn-primary py-3 sm:flex-[2]">
+                {sending ? 'Mengirim…' : '📣 Kirim ke 2 channel'}
               </button>
             </div>
           </section>
 
           {/* Preview */}
           <section className="space-y-4 lg:sticky lg:top-24" aria-label="Preview Discord">
-            <DiscordPreview title="#indo-chat · #cek-topup" flag="🇮🇩" text={form.message} images={form.images} />
-            <DiscordPreview title="#international-chat" flag="🌐" text={form.en} images={form.images}
-              empty={translating ? 'Bot sedang menerjemahkan…' : 'Versi Inggris muncul di sini setelah diterjemahkan.'} />
+            <DiscordPreview title="#indo-chat · #cek-topup" text={form.message} images={form.images} />
           </section>
         </div>
 
@@ -379,7 +310,6 @@ export default function AnnounceAdmin() {
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[13px]">
                           <span className={`rounded-md px-2 py-0.5 text-[12px] font-bold ${st.tone}`}>{st.label}</span>
                           <span className="text-muted">{fmtDateTime(a.sent_at || a.created_at)} · {nameOfId(a.created_by)}</span>
-                          {a.translator && <span className="text-muted/80">· {TRANSLATOR[a.translator] || a.translator}</span>}
                         </div>
                         <p className="mt-2 text-sm whitespace-pre-wrap break-words line-clamp-4">{a.message}</p>
                         {(a.images || []).length > 0 && (
@@ -393,7 +323,7 @@ export default function AnnounceAdmin() {
                           <div className="mt-2.5 flex flex-wrap gap-1.5">
                             {a.results.map((r) => (r.ok
                               ? <a key={r.channel_id} href={r.url} target="_blank" rel="noreferrer"
-                                className="rounded-md bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok hover:bg-ok/20">✓ #{r.channel_name || r.channel_id} {r.lang === 'en' ? '🌐' : '🇮🇩'} ↗</a>
+                                className="rounded-md bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok hover:bg-ok/20">✓ #{r.channel_name || r.channel_id} ↗</a>
                               : <span key={r.channel_id} title={r.error} className="rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ #{r.channel_name || r.channel_id}: {r.error}</span>))}
                           </div>
                         )}
@@ -424,17 +354,13 @@ export default function AnnounceAdmin() {
   )
 }
 
-function Spinner() {
-  return <span aria-hidden="true" className="inline-block w-3.5 h-3.5 rounded-full border-2 border-current border-r-transparent animate-spin" />
-}
-
 /** Tampilan mirip pesan Discord */
-function DiscordPreview({ title, flag, text, images, empty = 'Pesan muncul di sini.' }) {
+function DiscordPreview({ title, text, images, empty = 'Pesan muncul di sini.' }) {
   const body = String(text || '').replace(/@(everyone|here)\b/gi, '').trim()
   return (
     <div className="rounded-xl border border-black/40 bg-[#313338] shadow-xl shadow-black/30 overflow-hidden">
       <div className="px-4 py-2 border-b border-black/30 text-[12px] font-semibold text-[#b5bac1] flex items-center gap-1.5">
-        <span>{flag}</span><span className="truncate">{title}</span>
+        <span className="truncate">{title}</span>
       </div>
       <div className="px-4 py-3 flex gap-3">
         <span className="shrink-0 grid place-items-center w-10 h-10 rounded-full bg-gold text-bg font-display font-extrabold">2K</span>

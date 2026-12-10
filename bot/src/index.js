@@ -164,7 +164,7 @@ client.once(Events.ClientReady, async (c) => {
   await refreshPanel()
   console.log(dashboardEnabled ? '🔗 Terhubung ke dashboard website (Supabase).' : '⚠️  SUPABASE_SECRET_KEY belum diisi: transaksi belum tercatat otomatis ke dashboard.')
   console.log(existsSync(QRIS_FILE) ? '🧾 QRIS siap.' : `⚠️  QRIS belum ada: taruh gambar di ${QRIS_FILE}`)
-  initBroadcast(c, { idChannels: ANNOUNCE_CHANNEL_IDS, enChannels: ANNOUNCE_CHANNEL_IDS_EN }).catch((e) => console.error('Announce gagal dimulai:', e.message))
+  initBroadcast(c, ANNOUNCE_CHANNEL_IDS).catch((e) => console.error('Announce gagal dimulai:', e.message))
   await initTopSpender(c, { guildId: GUILD_ID, ticketUrl: `https://discord.com/channels/${GUILD_ID}/${TICKET_TOPUP_CHANNEL_ID}` })
   setInterval(() => sweepIdleTickets().catch((e) => console.error('Auto close gagal:', e.message)), 60_000)
   console.log(`⏰ Auto close tiket aktif: ${Math.round(IDLE_CLOSE_MS / 60_000)} menit tanpa aktivitas.`)
@@ -381,8 +381,7 @@ function panelMessage(open = topupOpen) {
 
 // ---------- Buka / tutup topup + pengumuman ----------
 const channelIds = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
-const ANNOUNCE_CHANNEL_IDS = channelIds(process.env.ANNOUNCE_CHANNEL_IDS ?? '1422033268169113631,1443289465031233709') // versi Indonesia
-const ANNOUNCE_CHANNEL_IDS_EN = channelIds(process.env.ANNOUNCE_CHANNEL_IDS_EN ?? '1575530534917115975') // versi Inggris (#international-chat)
+const ANNOUNCE_CHANNEL_IDS = channelIds(process.env.ANNOUNCE_CHANNEL_IDS ?? '1422033268169113631,1443289465031233709') // #indo-chat, #cek-topup
 const TICKET_TOPUP_CHANNEL_ID = process.env.TICKET_TOPUP_CHANNEL_ID || '1438996808381628617'
 const TESTIMONIAL_CHANNEL_ID = process.env.TESTIMONIAL_CHANNEL_ID || '1456448582076076274'
 const PRICELIST_FILE = fileURLToPath(new URL('../assets/pricelist.png', import.meta.url)) // Via Payouts
@@ -406,7 +405,7 @@ async function toggleTopup(interaction, open) {
   return autoDismiss(interaction, 15_000)
 }
 
-/** Kirim pengumuman buka/tutup: versi Indonesia ke ANNOUNCE_CHANNEL_IDS, versi Inggris ke ANNOUNCE_CHANNEL_IDS_EN */
+/** Kirim pengumuman buka/tutup ke ANNOUNCE_CHANNEL_IDS (#indo-chat, #cek-topup) */
 async function announceTopup(open) {
   const kind = open ? 'open' : 'close'
   const lastAll = await getSetting('topup_announce_last', {}) || {}
@@ -416,22 +415,18 @@ async function announceTopup(open) {
   ].filter(([f]) => existsSync(f)).map(([attachment, name]) => ({ attachment, name }))
   const lines = []
   const next = { ...lastAll }
-  for (const [lang, ids] of [['id', ANNOUNCE_CHANNEL_IDS], ['en', ANNOUNCE_CHANNEL_IDS_EN]]) {
-    if (!ids.length) continue
-    const key = lang === 'id' ? kind : `${kind}_en`
-    const { content, used } = announcement(kind, {
-      lang, ticket: `<#${TICKET_TOPUP_CHANNEL_ID}>`, testi: `<#${TESTIMONIAL_CHANNEL_ID}>`, discount: discountPct, username: usernameOpen, last: lastAll[key],
-    })
-    next[key] = used
-    for (const id of ids) {
-      try {
-        const ch = await client.channels.fetch(id)
-        await ch.send({ content, files, allowedMentions: { parse: ['everyone'] } })
-        lines.push(`✅ Pengumuman ${lang === 'en' ? 'English ' : ''}terkirim ke <#${id}>`)
-      } catch (err) {
-        lines.push(`⚠️ Gagal kirim ke <#${id}>: ${err.message}`)
-        console.error(`Pengumuman topup gagal ke ${id}:`, err.message)
-      }
+  const { content, used } = announcement(kind, {
+    ticket: `<#${TICKET_TOPUP_CHANNEL_ID}>`, testi: `<#${TESTIMONIAL_CHANNEL_ID}>`, discount: discountPct, username: usernameOpen, last: lastAll[kind],
+  })
+  next[kind] = used
+  for (const id of ANNOUNCE_CHANNEL_IDS) {
+    try {
+      const ch = await client.channels.fetch(id)
+      await ch.send({ content, files, allowedMentions: { parse: ['everyone'] } })
+      lines.push(`✅ Pengumuman terkirim ke <#${id}>`)
+    } catch (err) {
+      lines.push(`⚠️ Gagal kirim ke <#${id}>: ${err.message}`)
+      console.error(`Pengumuman topup gagal ke ${id}:`, err.message)
     }
   }
   await setSetting('topup_announce_last', next)

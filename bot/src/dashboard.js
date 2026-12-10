@@ -392,10 +392,3 @@ export async function downloadAnnounceImage(path) {
   if (error) throw error
   return { buffer: Buffer.from(await data.arrayBuffer()), name: path.split('/').pop() }
 }
-
-/** Semua nama kode promo (untuk dilindungi saat terjemahan) */
-export async function listPromoCodeNames() {
-  if (!dashboardEnabled) return []
-  const { data, error } = await supabase.from('promo_codes').select('code')
-  return error ? [] : data.map((r) => r.code)
-}

@@ -8,8 +8,8 @@ const KINDS = {
   topup: {
     key: 'topup_open',
     label: 'Tiket topup Discord',
-    confirmOpen: 'Buka tiket topup? (sama dengan /opentopup)\nPanel di #ticket-topup akan aktif dan buyer bisa membuat tiket.\nPengumuman buka + gambar pricelist otomatis dikirim (@everyone) ke #indo-chat, #cek-topup, dan #international-chat.',
-    confirmClose: 'Tutup tiket topup? (sama dengan /closetopup)\nPanel di #ticket-topup akan menampilkan "TUTUP" dan buyer tidak bisa membuat tiket baru.\nTiket yang sudah terbuka tetap berjalan.\nPengumuman tutup otomatis dikirim (@everyone) ke #indo-chat, #cek-topup, dan #international-chat.',
+    confirmOpen: 'Buka tiket topup? (sama dengan /opentopup)\nPanel di #ticket-topup akan aktif dan buyer bisa membuat tiket.\nPengumuman buka + gambar pricelist otomatis dikirim (@everyone) ke #indo-chat dan #cek-topup.',
+    confirmClose: 'Tutup tiket topup? (sama dengan /closetopup)\nPanel di #ticket-topup akan menampilkan "TUTUP" dan buyer tidak bisa membuat tiket baru.\nTiket yang sudah terbuka tetap berjalan.\nPengumuman tutup otomatis dikirim (@everyone) ke #indo-chat dan #cek-topup.',
   },
   username: {
     key: 'topup_username_open',

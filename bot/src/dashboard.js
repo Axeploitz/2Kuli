@@ -257,7 +257,7 @@ const promoTableMissing = (error) => /promo_|redeem_promo/.test(error?.message |
 
 /**
  * Cek kode tanpa memakainya (saat buyer mengetik kode). Kuota baru benar-benar diambil saat Payment.
- * return { ok: true, code, kind, value, expires_at } | { ok: false, reason }
+ * return { ok: true, code, kind, value, expires_at, min_robux } | { ok: false, reason }
  * reason: invalid | not_found | inactive | not_started | expired | limit | used | unavailable
  */
 export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
@@ -272,7 +272,7 @@ export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
   if (!c) return { ok: false, reason: 'not_found', code }
   const { data: mine } = await supabase.from('promo_redemptions').select('id, ticket_ref').eq('code_id', c.id).eq('discord_user_id', discordUserId).maybeSingle()
   // Sudah diklaim di tiket ini (mis. klik Payment ulang) → tetap berlaku
-  if (mine && ticketRef && mine.ticket_ref === ticketRef) return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at }
+  if (mine && ticketRef && mine.ticket_ref === ticketRef) return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at, min_robux: c.min_robux ?? null }
   if (mine) return { ok: false, reason: 'used', code }
   if (!c.active) return { ok: false, reason: 'inactive', code }
   if (new Date(c.starts_at) > new Date()) return { ok: false, reason: 'not_started', code, starts_at: c.starts_at }
@@ -281,7 +281,7 @@ export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
     const { count } = await supabase.from('promo_redemptions').select('id', { count: 'exact', head: true }).eq('code_id', c.id)
     if ((count ?? 0) >= c.max_uses) return { ok: false, reason: 'limit', code }
   }
-  return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at }
+  return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at, min_robux: c.min_robux ?? null }
 }
 
 /** Ambil kuota kode secara atomik untuk tiket ini (saat buyer klik Payment). Format return sama dengan checkPromo. */

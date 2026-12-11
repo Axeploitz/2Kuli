@@ -948,10 +948,13 @@ const lockedPromo = (channel) => {
 }
 const promoToken = (p) => `promo:${p.code}:${p.kind === 'percent' ? 'p' : 'a'}:${p.value}`
 
-/** Harga akhir. deal = { pct, promo }. Diskon pricelist & kode tidak digabung: dipakai yang paling hemat. */
+/** Harga akhir. deal = { pct, promo }. Diskon pricelist & kode tidak digabung: dipakai yang paling hemat.
+ *  Kode dengan minimal pembelian (promo.min_robux) tidak berlaku kalau jumlah Robux di bawahnya (belowMin). */
 function quote(robux, via, { pct = 0, promo = null } = {}) {
   const base = basePrice(robux, via)
   const byPct = discounted(base, pct)
+  const belowMin = !!(promo?.min_robux && robux < promo.min_robux)
+  if (belowMin) return { base, price: byPct, pct: byPct < base ? pct : 0, promo: null, belowMin }
   const byPromo = !promo || base == null ? null
     : promo.kind === 'percent' ? discounted(base, Math.min(100, promo.value)) : Math.max(0, base - promo.value)
   if (byPromo != null && byPromo < byPct) return { base, price: byPromo, pct: 0, promo }
@@ -968,7 +971,10 @@ const okPromo = (promo) => (promo?.ok ? promo : null)
 function promoLines(promo, q) {
   if (!promo) return []
   if (!promo.ok) return [`⚠️ ${L(`Kode **${promo.code}** tidak bisa dipakai: ${promoReason(promo.reason)}`, `Code **${promo.code}** cannot be used: ${promoReason(promo.reason)}`)}`]
-  const line = `🎟️ ${L(`Kode **${promo.code}** terpasang: potongan **${promoValueText(promo)}**.`, `Code **${promo.code}** applied: **${promoValueText(promo)}** off.`)}`
+  const min = promo.min_robux ? robuxText(promo.min_robux) : ''
+  const line = `🎟️ ${L(`Kode **${promo.code}** terpasang: potongan **${promoValueText(promo)}**${min ? ` untuk pembelian minimal **${min}**` : ''}.`,
+    `Code **${promo.code}** applied: **${promoValueText(promo)}** off${min ? ` on purchases of at least **${min}**` : ''}.`)}`
+  if (q?.belowMin) return [line, `⚠️ ${L(`Pesanan ini di bawah ${min}, jadi kode **tidak berlaku** dan harga normal. Tambah jumlah Robux supaya kode terpakai.`, `This order is below ${min}, so the code **does not apply** and the normal price is used. Increase the Robux amount to use the code.`)}`]
   if (q && !q.promo) return [line, `-# ${L('Diskon pricelist lebih hemat untuk jumlah ini, jadi kode tidak dipakai (tidak digabung).', 'The pricelist discount is cheaper for this amount, so the code is not used (not combined).')}`]
   return [line]
 }
@@ -1103,7 +1109,7 @@ async function handleOrder(interaction) {
         promo = { ok: false, code: q.promo.code, reason: claimed?.reason || 'unavailable' }
         return interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, promo))
       }
-      q = quote(robux, via, { pct, promo: { code: claimed.code, kind: claimed.kind, value: claimed.value } })
+      q = quote(robux, via, { pct, promo: { code: claimed.code, kind: claimed.kind, value: claimed.value, min_robux: promo.min_robux ?? null } })
       if (!q.promo) await releasePromo(ref) // nilai kode berubah & ternyata tidak lebih hemat
     }
     const done = orderConfirmMessage(robloxId, robloxName, robux, via, q.promo ? { ok: true, ...q.promo } : null, q.pct)

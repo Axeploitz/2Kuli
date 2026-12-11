@@ -252,7 +252,7 @@ export default function CodesAdmin() {
                         </button>
                         <div className="min-w-0">
                           <p className="font-display font-bold text-lg tabular-nums leading-tight">−{promoValueText(c)}</p>
-                          <p className="text-[12px] text-muted truncate">{c.kind === 'percent' ? 'Diskon persen' : 'Voucher Rupiah'}{c.notes ? ` · ${c.notes}` : ''}</p>
+                          <p className="text-[12px] text-muted truncate">{c.kind === 'percent' ? 'Diskon persen' : 'Voucher Rupiah'}{c.min_robux ? ` · min. R$ ${num(c.min_robux)}` : ''}{c.notes ? ` · ${c.notes}` : ''}</p>
                         </div>
                       </div>
 

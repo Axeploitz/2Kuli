@@ -8,6 +8,7 @@ function friendly(error) {
   if (/promo_codes|promo_redemptions/.test(msg) && /does not exist|schema cache|relation/.test(msg)) {
     return new Error('Database belum di-update. Jalankan file supabase/migration-016-kode-promo.sql di Supabase SQL Editor.')
   }
+  if (/min_robux/.test(msg)) return new Error('Database belum di-update. Jalankan file supabase/migration-020-minimal-robux-kode.sql di Supabase SQL Editor.')
   if (error?.code === '23505' || /duplicate key/.test(msg)) return new Error('Kode ini sudah ada. Pakai nama kode lain.')
   if (/promo_percent_range/.test(msg)) return new Error('Diskon persen harus antara 1 dan 100.')
   if (/code_check|promo_codes_code_check/.test(msg)) return new Error('Kode hanya boleh huruf besar, angka, - dan _ (3–20 karakter).')
@@ -29,7 +30,7 @@ export async function listRedemptions() {
   return data
 }
 
-/** values: { code, kind, value, max_uses, starts_at, expires_at, active, notes } */
+/** values: { code, kind, value, max_uses, min_robux, starts_at, expires_at, active, notes } */
 export async function savePromoCode(existing, values) {
   const q = existing
     ? supabase.from('promo_codes').update(values).eq('id', existing.id)

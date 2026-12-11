@@ -16,6 +16,7 @@ export default function PromoForm({ initial, onCancel, onSubmit }) {
     kind: initial?.kind ?? 'percent',
     value: initial ? String(initial.value) : '',
     maxUses: initial?.max_uses != null ? String(initial.max_uses) : '',
+    minRobux: initial?.min_robux != null ? String(initial.min_robux) : '',
     days: initial?.expires_at
       ? String(Math.max(1, Math.round((new Date(initial.expires_at) - new Date(initial.starts_at)) / DAY_MS)))
       : '',
@@ -58,6 +59,7 @@ export default function PromoForm({ initial, onCancel, onSubmit }) {
         kind: form.kind,
         value,
         max_uses: form.maxUses ? Number(form.maxUses) : null,
+        min_robux: form.minRobux ? Number(form.minRobux) : null,
         starts_at: startsAt.toISOString(),
         expires_at: expiresAt ? expiresAt.toISOString() : null,
         active: form.active,
@@ -115,6 +117,20 @@ export default function PromoForm({ initial, onCancel, onSubmit }) {
                 Contoh: R$ {num(EXAMPLE_ROBUX)} Via Payouts <span className="line-through">{rupiah(EXAMPLE_PRICE)}</span> → <b className="text-yellow">{rupiah(example)}</b>
               </p>
             )}
+          </div>
+
+          <div>
+            <label className="label" htmlFor="c-min">Minimal pembelian <span className="font-normal text-muted/70">(opsional)</span></label>
+            <div className="relative">
+              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-sm font-semibold text-gold pointer-events-none">R$</span>
+              <input id="c-min" type="text" inputMode="numeric" placeholder="Tanpa minimal" className="field tabular-nums pl-10"
+                value={form.minRobux ? num(form.minRobux) : ''} onChange={(e) => set('minRobux')(digits(e.target.value).slice(0, 7).replace(/^0+/, ''))} />
+            </div>
+            <p className="text-[12px] text-muted mt-1">
+              {form.minRobux
+                ? <>Kode hanya berlaku untuk pembelian <b className="text-fg">R$ {num(form.minRobux)}</b> ke atas. Di bawah itu, harga normal.</>
+                : 'Kosong = kode berlaku untuk semua jumlah Robux.'}
+            </p>
           </div>
 
           <div className="grid sm:grid-cols-2 gap-4">

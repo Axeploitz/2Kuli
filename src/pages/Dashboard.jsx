@@ -132,11 +132,13 @@ export default function Dashboard() {
       .sort(SORTS[sort].fn)
   }, [rows, month, q, sort, viaFilter, methodFilter, sheetNo, sheetOf])
 
+  // Kartu ringkasan: total SEMUA transaksi (tidak ikut filter lembar / bulan / metode;
+  // total per lembar sudah ada di ringkasan lembar di bawahnya)
   const stats = useMemo(() => {
-    const omzet = filtered.reduce((a, r) => a + Number(r.amount), 0)
-    const robux = filtered.reduce((a, r) => a + Number(r.robux), 0)
-    return { omzet, robux, count: filtered.length, rate: robux ? (omzet / robux) * 1000 : 0 }
-  }, [filtered])
+    const omzet = rows.reduce((a, r) => a + Number(r.amount), 0)
+    const robux = rows.reduce((a, r) => a + Number(r.robux), 0)
+    return { omzet, robux, count: rows.length, rate: robux ? (omzet / robux) * 1000 : 0 }
+  }, [rows])
 
   // Saldo selalu dihitung dari SEMUA transaksi (tidak ikut filter bulan)
   const totalAll = useMemo(() => rows.reduce((a, r) => a + Number(r.amount), 0), [rows])
@@ -303,7 +305,7 @@ export default function Dashboard() {
   }
 
   const busy = loading || owner === null
-  const statTag = [sheetNo ? `Lembar #${sheetNo}` : '', month ? 'bulan ini' : ''].filter(Boolean).join(' · ')
+  const statTag = 'semua lembar'
 
   return (
     <div className="min-h-screen bg-gold-page">

@@ -258,9 +258,10 @@ const promoTableMissing = (error) => /promo_|redeem_promo/.test(error?.message |
 /**
  * Cek kode tanpa memakainya (saat buyer mengetik kode). Kuota baru benar-benar diambil saat Payment.
  * return { ok: true, code, kind, value, expires_at, min_robux } | { ok: false, reason }
- * reason: invalid | not_found | inactive | not_started | expired | limit | used | unavailable
+ * reason: invalid | not_found | inactive | not_started | expired | limit | used | used_roblox | unavailable
+ * robloxId: akun Roblox penerima. 1 kode = 1x per akun Discord DAN 1x per akun Roblox.
  */
-export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
+export async function checkPromo(rawCode, discordUserId, ticketRef = null, robloxId = null) {
   const code = normalizeCode(rawCode)
   if (!PROMO_CODE_RE.test(code)) return { ok: false, reason: 'invalid', code }
   if (!dashboardEnabled) return { ok: false, reason: 'unavailable', code }
@@ -274,6 +275,7 @@ export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
   // Sudah diklaim di tiket ini (mis. klik Payment ulang) → tetap berlaku
   if (mine && ticketRef && mine.ticket_ref === ticketRef) return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at, min_robux: c.min_robux ?? null }
   if (mine) return { ok: false, reason: 'used', code }
+  if (robloxId && await robloxUsedPromo(c, String(robloxId), ticketRef)) return { ok: false, reason: 'used_roblox', code }
   if (!c.active) return { ok: false, reason: 'inactive', code }
   if (new Date(c.starts_at) > new Date()) return { ok: false, reason: 'not_started', code, starts_at: c.starts_at }
   if (c.expires_at && new Date(c.expires_at) <= new Date()) return { ok: false, reason: 'expired', code }
@@ -284,10 +286,24 @@ export async function checkPromo(rawCode, discordUserId, ticketRef = null) {
   return { ok: true, code: c.code, kind: c.kind, value: c.value, expires_at: c.expires_at, min_robux: c.min_robux ?? null }
 }
 
+/** Akun Roblox ini sudah pernah memakai kode (di tiket lain)? */
+async function robloxUsedPromo(c, robloxId, ticketRef) {
+  const { data: used, error } = await supabase.from('promo_redemptions').select('ticket_ref').eq('code_id', c.id).eq('roblox_user_id', robloxId)
+  if (!error) return used.some((r) => r.ticket_ref !== ticketRef)
+  // Migration 021 belum dijalankan (kolom roblox_user_id belum ada): cek dari transaksi yang memakai kode ini
+  const { data: tx } = await supabase.from('robux_transactions').select('source_ref').eq('promo_code', c.code).eq('buyer_user_id', robloxId)
+  return (tx || []).some((t) => t.source_ref !== ticketRef)
+}
+
 /** Ambil kuota kode secara atomik untuk tiket ini (saat buyer klik Payment). Format return sama dengan checkPromo. */
-export async function redeemPromo(rawCode, discordUserId, ticketRef) {
+export async function redeemPromo(rawCode, discordUserId, ticketRef, roblox = null) {
   if (!dashboardEnabled) return { ok: false, reason: 'unavailable' }
-  const { data, error } = await supabase.rpc('redeem_promo', { p_code: normalizeCode(rawCode), p_user: discordUserId, p_ref: ticketRef })
+  const args = { p_code: normalizeCode(rawCode), p_user: discordUserId, p_ref: ticketRef }
+  let { data, error } = await supabase.rpc('redeem_promo', { ...args, p_roblox: roblox?.id ? String(roblox.id) : null, p_roblox_name: roblox?.name || null })
+  if (error && /redeem_promo|p_roblox|PGRST202/.test(`${error.code} ${error.message}`)) {
+    // Migration 021 belum dijalankan: fungsi lama (cek akun Roblox tetap dilakukan di checkPromo)
+    ({ data, error } = await supabase.rpc('redeem_promo', args))
+  }
   if (error) {
     console.error('Klaim kode promo gagal:', error.message)
     return { ok: false, reason: 'unavailable' }

@@ -758,8 +758,9 @@ async function createTicketIn(interaction, via, lang, promoCode = '') {
     return autoDismiss(interaction, 15_000)
   }
 
-  const promo = promoCode ? await checkPromo(promoCode, user.id) : null
+  const promo = promoCode ? await checkPromo(promoCode, user.id, null, roblox.id) : null
   await openTicketChannel(interaction, roblox, via, lang, promo)
+  await alertUsedPromo(interaction, promo)
 }
 
 async function openTicketChannel(interaction, roblox, via, lang, promo = null) {
@@ -937,11 +938,27 @@ const PROMO_REASON = {
   not_started: ['Kode belum mulai berlaku.', 'This code is not valid yet.'],
   expired: ['Masa berlaku kode sudah habis.', 'This code has expired.'],
   limit: ['Kuota pemakaian kode sudah habis.', 'This code has reached its usage limit.'],
-  used: ['Kamu sudah pernah memakai kode ini.', 'You have already used this code.'],
+  used: ['Kode ini sudah dipakai untuk akun kamu.', 'This code has already been used on your account.'],
+  used_roblox: ['Kode ini sudah dipakai untuk akun Roblox kamu.', 'This code has already been used on your Roblox account.'],
   unavailable: ['Kode sedang tidak bisa dicek, coba lagi sebentar.', 'Codes cannot be checked right now, please try again shortly.'],
 }
 const promoReason = (r) => L(...(PROMO_REASON[r] || PROMO_REASON.not_found))
 const promoValueText = (p) => (p.kind === 'percent' ? `${p.value}%` : rupiah(p.value))
+
+/** Popup (pesan ephemeral, hanya terlihat buyer) kalau kode sudah pernah dipakai akun Discord / Roblox ini */
+async function alertUsedPromo(interaction, promo) {
+  if (!promo || promo.ok || !['used', 'used_roblox'].includes(promo.reason)) return
+  const embed = new EmbedBuilder().setColor(RED)
+    .setTitle(`🚫 ${L('Kode sudah dipakai', 'Code already used')}`)
+    .setDescription(biLines([
+      `Kode **${promo.code}** sudah dipakai untuk akun kamu${promo.reason === 'used_roblox' ? ' (akun Roblox ini)' : ''}.`,
+      'Setiap kode hanya bisa dipakai **1x per akun**. Pesanan tetap bisa lanjut dengan harga normal.',
+    ], [
+      `Code **${promo.code}** has already been used on your account${promo.reason === 'used_roblox' ? ' (this Roblox account)' : ''}.`,
+      'Each code can only be used **once per account**. You can still continue your order at the normal price.',
+    ]))
+  await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral }).catch(() => {})
+}
 const lockedPromo = (channel) => {
   const m = /promo:([A-Z0-9_-]{3,20}):(p|a):(\d+)/.exec(channel?.topic || '')
   return m ? { code: m[1], kind: m[2] === 'p' ? 'percent' : 'amount', value: Number(m[3]) } : null
@@ -1069,18 +1086,22 @@ async function handleOrder(interaction) {
   const buyerId = ticketOwnerId(interaction.channel) || interaction.user.id
   // Kode yang dibawa di customId dicek ulang (bisa saja sudah habis / dinonaktifkan di website)
   const ref = `discord:${interaction.channel.id}`
-  const promoOf = (code) => (code ? checkPromo(code, buyerId, ref) : null)
+  const promoOf = (code) => (code ? checkPromo(code, buyerId, ref, robloxId) : null)
   if (action === 'select') {
     const robux = Number(interaction.values[0])
     const code = robuxStr // select: order:select:id:name:KODE
     if (!code) return interaction.update(orderConfirmMessage(robloxId, robloxName, robux, via))
     await interaction.deferUpdate()
-    return interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, await promoOf(code)))
+    const promo = await promoOf(code)
+    await interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, promo))
+    return alertUsedPromo(interaction, promo)
   }
   if (action === 'edit') {
     if (!codeArg) return interaction.update(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via))
     await interaction.deferUpdate()
-    return interaction.editReply(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via, await promoOf(codeArg)))
+    const promo = await promoOf(codeArg)
+    await interaction.editReply(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via, promo))
+    return alertUsedPromo(interaction, promo)
   }
   if (action === 'promo' && interaction.isButton()) {
     const modal = new ModalBuilder().setCustomId(`order:pcode:${robloxId}:${robloxName}:${robuxStr}`).setTitle(L('Kode diskon / voucher', 'Promo code'))
@@ -1090,24 +1111,31 @@ async function handleOrder(interaction) {
   if (action === 'pcode' && interaction.isModalSubmit()) {
     const raw = interaction.fields.getTextInputValue('promo')?.trim() || ''
     await interaction.deferUpdate()
-    const promo = raw ? await checkPromo(raw, buyerId, ref) : null
+    const promo = raw ? await promoOf(raw) : null
     const robux = Number(robuxStr)
-    return interaction.editReply(robux
+    await interaction.editReply(robux
       ? orderConfirmMessage(robloxId, robloxName, robux, via, promo)
       : orderSelectMessage(robloxId, robloxName, null, via, promo))
+    return alertUsedPromo(interaction, promo)
   }
   if (action === 'pay') {
     const robux = Number(robuxStr)
     const pct = discountPct // diskon pricelist dikunci saat ini
     await interaction.deferUpdate()
     let promo = codeArg ? await promoOf(codeArg) : null
+    if (promo && !promo.ok) {
+      // Kode jadi tidak berlaku sejak dipasang (mis. akun ini sudah memakainya di tiket lain): tampilkan dulu, buyer klik Payment lagi
+      await interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, promo))
+      return alertUsedPromo(interaction, promo)
+    }
     let q = quote(robux, via, { pct, promo: okPromo(promo) })
     if (q.promo) {
       // Ambil kuota kode secara atomik. Gagal (mis. kuota baru saja habis) → harga kembali, buyer klik Payment lagi
-      const claimed = await redeemPromo(q.promo.code, buyerId, ref)
+      const claimed = await redeemPromo(q.promo.code, buyerId, ref, { id: robloxId, name: robloxName })
       if (!claimed?.ok) {
         promo = { ok: false, code: q.promo.code, reason: claimed?.reason || 'unavailable' }
-        return interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, promo))
+        await interaction.editReply(orderConfirmMessage(robloxId, robloxName, robux, via, promo))
+        return alertUsedPromo(interaction, promo)
       }
       q = quote(robux, via, { pct, promo: { code: claimed.code, kind: claimed.kind, value: claimed.value, min_robux: promo.min_robux ?? null } })
       if (!q.promo) await releasePromo(ref) // nilai kode berubah & ternyata tidak lebih hemat
@@ -1134,7 +1162,7 @@ async function handleOrder(interaction) {
   }
   if (action === 'approve') {
     await interaction.update({ content: bi(`✅ Dicek manual oleh ${interaction.user}: eligible.`, `✅ Checked manually by ${interaction.user}: eligible.`), components: [] })
-    return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via, robuxStr ? await checkPromo(robuxStr, buyerId) : null))
+    return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via, robuxStr ? await checkPromo(robuxStr, buyerId, null, robloxId) : null))
   }
   if (action === 'reject') {
     await interaction.update({ content: bi(`❌ Dicek manual oleh ${interaction.user}: tidak eligible.`, `❌ Checked manually by ${interaction.user}: not eligible.`), components: [] })

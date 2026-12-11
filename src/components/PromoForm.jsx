@@ -138,7 +138,7 @@ export default function PromoForm({ initial, onCancel, onSubmit }) {
               <label className="label" htmlFor="c-max">Kuota user <span className="font-normal text-muted/70">(kosong = tanpa batas)</span></label>
               <input id="c-max" type="text" inputMode="numeric" placeholder="∞" className="field tabular-nums"
                 value={form.maxUses ? num(form.maxUses) : ''} onChange={(e) => set('maxUses')(digits(e.target.value).slice(0, 6).replace(/^0+/, ''))} />
-              <p className="text-[12px] text-muted mt-1">1 akun Discord hanya bisa pakai 1x.</p>
+              <p className="text-[12px] text-muted mt-1">Tiap akun Discord & akun Roblox hanya bisa pakai 1x.</p>
             </div>
             <div>
               <label className="label" htmlFor="c-days">Masa berlaku <span className="font-normal text-muted/70">(hari)</span></label>

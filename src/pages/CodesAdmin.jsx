@@ -307,7 +307,7 @@ export default function CodesAdmin() {
                                       {r.status === 'used' ? 'Sudah bayar' : 'Di tiket'}
                                     </span>
                                     <span className="font-semibold min-w-0 truncate">
-                                      {tx ? (tx.buyer_display_name || tx.buyer_username) : 'Belum ada transaksi'}
+                                      {tx ? (tx.buyer_display_name || tx.buyer_username) : r.roblox_username ? `@${r.roblox_username}` : 'Belum ada transaksi'}
                                       {tx && <span className="text-muted font-normal"> @{tx.buyer_username}</span>}
                                     </span>
                                     {tx && <span className="tabular-nums">R$ {num(tx.robux)} · <b className="text-yellow">{rupiah(tx.amount)}</b></span>}

@@ -1,13 +1,12 @@
 // Generator pesan pengumuman acak (menu Announce). Berjalan di browser, tanpa AI / biaya.
-// Dengan kode promo: pesan promo yang menyebut potongan, minimal pembelian, kuota, masa berlaku,
-// plus baris "🎟️ Kode Voucher : KODE". Tanpa kode: pesan ajakan topup biasa.
+// Selalu pengumuman promo: dengan kode, pesan menyebut potongan, minimal pembelian, kuota, masa berlaku,
+// plus baris "🎟️ Kode Voucher : KODE". Tanpa kode: pengumuman promo umum tanpa baris voucher.
 import { promoValueText } from './promos'
 
 export const TICKET_CHANNEL_ID = '1438996808381628617' // #ticket-topup
 export const TESTI_CHANNEL_ID = '1456448582076076274' // #testimoni
 export const CHANNEL_NAMES = { [TICKET_CHANNEL_ID]: 'ticket-topup', [TESTI_CHANNEL_ID]: 'testimoni' }
 const TICKET = `<#${TICKET_CHANNEL_ID}>`
-const TESTI = `<#${TESTI_CHANNEL_ID}>`
 
 export const VOUCHER_LABEL = '🎟️ Kode Voucher :'
 export const voucherLine = (code) => `${VOUCHER_LABEL} **${code}**`
@@ -42,31 +41,19 @@ const PROMO = {
   outro: ['Jangan sampai kelewatan! 🔥', 'Gas sebelum kuotanya habis! 🚀', 'Happy topup guys! 💛', 'Sampai ketemu di tiket! 😎', 'Kapan lagi hemat kayak gini? 🤑'],
 }
 
-const PLAIN = {
-  title: [
-    '🛒 TOPUP ROBUX 2KULI LAGI BUKA!',
-    '💎 STOK ROBUX AMAN, GAS ORDER!',
-    '⚡ TOPUP ROBUX CEPAT & AMAN',
-    '🎮 LAGI BUTUH ROBUX?',
-    '🚀 JAJAN ROBUX DI 2KULI AJA!',
-  ],
+// Promo tanpa kode voucher (belum ada kode di menu Code / owner memilih "Tanpa kode")
+const PROMO_NOCODE = {
+  title: ['🔥 PROMO SPESIAL HARI INI!', '💸 WAKTUNYA HEMAT BELI ROBUX!', '🚨 PROMO ALERT! 🚨', '⚡ FLASH PROMO 2KULI!'],
   intro: [
-    'Halo guys! Topup Robux di 2Kuli lagi buka, prosesnya cepat dan aman.',
-    'Butuh Robux buat item, gamepass, atau skin baru? 2Kuli siap bantu!',
-    'Stok Robux lagi aman nih, yuk langsung order sebelum ramai!',
-    'Yang dari kemarin nanya kapan bisa order, sekarang udah bisa ya!',
-    'Main makin seru kalau Robux-nya penuh. Yuk topup di 2Kuli!',
+    'Halo guys! Lagi ada **promo spesial** buat topup Robux di 2Kuli.',
+    'Kabar gembira! Topup Robux sekarang lagi **lebih murah** dari biasanya.',
+    'Lumayan banget nih, ada **harga promo** khusus buat kalian yang gercep.',
+    'Dompet aman, Robux tetap jalan! Lagi ada **promo** topup Robux nih.',
   ],
-  points: [
-    '✅ Bayar gampang tinggal scan QRIS',
-    '✅ Semua e-wallet & m-banking bisa',
-    `✅ Harga bersaing, cek pricelist di ${TICKET}`,
-    `✅ Sudah banyak buyer puas, cek ${TESTI}`,
-    '✅ Admin fast respon & ramah',
-    '✅ Proses aman dan terpercaya',
+  howto: [
+    'Harga promo langsung kelihatan waktu pilih jumlah Robux di tiket.',
+    'Potongannya otomatis kepasang di tiket, tinggal pilih jumlahnya.',
   ],
-  cta: PROMO.cta,
-  outro: PROMO.outro,
 }
 
 const fmtDate = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
@@ -77,19 +64,16 @@ export const newSeed = () => Array.from({ length: 8 }, () => Math.random())
 
 /** Susun pesan. promo: baris dari tabel promo_codes atau null. */
 export function buildMessage(seed, promo) {
-  const [a, b, c, d, e, f, g, h] = seed
+  const [a, b, , , e, f, g, h] = seed
   if (!promo) {
-    const first = Math.floor(c * PLAIN.points.length)
-    const second = (first + 1 + Math.floor(d * (PLAIN.points.length - 1))) % PLAIN.points.length
     return [
-      `**${at(PLAIN.title, a)}**`,
-      at(PLAIN.intro, b),
+      `**${at(PROMO_NOCODE.title, a)}**`,
+      at(PROMO_NOCODE.intro, b),
       '',
-      PLAIN.points[first],
-      PLAIN.points[second],
+      at(PROMO_NOCODE.howto, h),
       '',
-      at(PLAIN.cta, e),
-      at(PLAIN.outro, f),
+      at(PROMO.cta, e),
+      at(PROMO.outro, f),
     ].join('\n')
   }
   const details = [

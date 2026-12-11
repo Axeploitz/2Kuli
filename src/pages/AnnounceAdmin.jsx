@@ -138,7 +138,11 @@ export default function AnnounceAdmin() {
   function generate() {
     if (form.message.trim() && !untouchedGen && !window.confirm('Ganti isi pesan dengan pesan baru hasil generate?')) return
     const seed = newSeed()
-    const text = buildMessage(seed, activeCodes.find((c) => c.code === usedCode) || null).slice(0, MAX_LEN)
+    // Belum pilih kode → ambil satu kode yang sedang aktif secara acak (dropdown ikut memilihnya)
+    const live = activeCodes.filter((c) => promoStatus(c, 0).key === 'active')
+    const promo = activeCodes.find((c) => c.code === usedCode) || live[Math.floor(seed[2] * live.length)] || null
+    if (!promo) setNotice('Belum ada kode promo aktif. Buat dulu di menu Code supaya pesan berisi kode voucher.')
+    const text = buildMessage(seed, promo).slice(0, MAX_LEN)
     setGen({ seed, text })
     setForm((f) => ({ ...f, message: text }))
   }

@@ -10,6 +10,7 @@ import {
 } from '../lib/announce'
 import DashboardHeader from '../components/DashboardHeader'
 
+const codeRe = (code) => new RegExp(`(?<![A-Za-z0-9_-])${code.replace(/[-_]/g, '\\$&')}(?![A-Za-z0-9_-])`, 'i')
 const fmtDateTime = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const EMPTY = { id: null, message: '', images: [] } // images: [{ path, url }]
 
@@ -125,13 +126,23 @@ export default function AnnounceAdmin() {
     return () => window.removeEventListener('paste', onPaste)
   }) // eslint-disable-line react-hooks/exhaustive-deps
 
-  function insertAtCursor(text) {
+  // ---- Kode promo: maksimal 1 kode per pengumuman, dipilih dari dropdown atau diketik manual ----
+  // Kode yang terpilih dibaca dari isi pesan, jadi kode yang diketik / dihapus manual ikut terbaca.
+  const usedCode = useMemo(() => activeCodes.find((c) => codeRe(c.code).test(form.message))?.code || '', [activeCodes, form.message])
+
+  function pickCode(next) {
     const el = textRef.current
     const m = form.message
-    const start = el ? el.selectionStart : m.length
-    const end = el ? el.selectionEnd : m.length
-    const next = (m.slice(0, start) + text + m.slice(end)).slice(0, MAX_LEN)
-    setForm((f) => ({ ...f, message: next }))
+    if (usedCode && next) return setForm((f) => ({ ...f, message: f.message.replace(codeRe(usedCode), next).slice(0, MAX_LEN) }))
+    if (usedCode) return setForm((f) => ({ ...f, message: f.message.replace(new RegExp(`[ \\t]*${codeRe(usedCode).source}`, 'i'), '') }))
+    if (!next) return
+    // Belum ada kode: sisipkan di posisi kursor (atau di akhir pesan)
+    const focused = el && document.activeElement === el
+    const start = focused ? el.selectionStart : m.length
+    const end = focused ? el.selectionEnd : m.length
+    const before = m.slice(0, start)
+    const text = (before && !/\s$/.test(before) ? ' ' : '') + next
+    setForm((f) => ({ ...f, message: (before + text + m.slice(end)).slice(0, MAX_LEN) }))
     requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(start + text.length, start + text.length) })
   }
 
@@ -236,15 +247,17 @@ export default function AnnounceAdmin() {
                 Tag @everyone ditambahkan otomatis di baris pertama. Format Discord bisa dipakai: **tebal**, *miring*, &gt; kutipan.
               </p>
               {activeCodes.length > 0 && (
-                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
-                  <span className="text-[12px] text-muted mr-1">Sisipkan kode:</span>
-                  {activeCodes.slice(0, 8).map((c) => (
-                    <button key={c.id} type="button" onClick={() => insertAtCursor(c.code)}
-                      title={`${promoValueText(c)} · klik untuk menyisipkan`}
-                      className="rounded-md border border-gold/40 bg-gold/10 px-2 py-0.5 font-mono text-[12px] font-bold tracking-wider text-yellow hover:bg-gold/20">
-                      {c.code} <span className="font-sans font-semibold text-gold-soft">−{promoValueText(c)}</span>
-                    </button>
-                  ))}
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                  <label htmlFor="a-code" className="text-[12px] text-muted">🎟️ Kode promo <span className="text-muted/70">(opsional, 1 kode)</span></label>
+                  <select id="a-code" value={usedCode} onChange={(e) => pickCode(e.target.value)}
+                    className="field py-1.5 w-auto max-w-full text-sm font-mono">
+                    <option value="">Tanpa kode</option>
+                    {activeCodes.map((c) => (
+                      <option key={c.id} value={c.code}>
+                        {c.code} · −{promoValueText(c)}{c.min_robux ? ` · min. R$ ${c.min_robux.toLocaleString('id-ID')}` : ''}{promoStatus(c, 0).key === 'scheduled' ? ' · terjadwal' : ''}
+                      </option>
+                    ))}
+                  </select>
                 </div>
               )}
             </div>

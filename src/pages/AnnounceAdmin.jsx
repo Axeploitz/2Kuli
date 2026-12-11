@@ -8,6 +8,7 @@ import {
   MAX_IMAGES, MAX_LEN, announceImageUrls, createAnnouncement, deleteAnnouncement, listAnnouncements,
   removeAnnounceImages, updateAnnouncement, uploadAnnounceImage,
 } from '../lib/announce'
+import { CHANNEL_NAMES, buildMessage, newSeed } from '../lib/announceGen'
 import DashboardHeader from '../components/DashboardHeader'
 
 const codeRe = (code) => new RegExp(`(?<![A-Za-z0-9_-])${code.replace(/[-_]/g, '\\$&')}(?![A-Za-z0-9_-])`, 'i')
@@ -130,12 +131,37 @@ export default function AnnounceAdmin() {
   // Kode yang terpilih dibaca dari isi pesan, jadi kode yang diketik / dihapus manual ikut terbaca.
   const usedCode = useMemo(() => activeCodes.find((c) => codeRe(c.code).test(form.message))?.code || '', [activeCodes, form.message])
 
+  // Pesan hasil Generate yang belum diedit: ganti kode = susun ulang pesan (isi menyesuaikan kode baru)
+  const [gen, setGen] = useState(null) // { seed, text }
+  const untouchedGen = gen && gen.text === form.message
+
+  function generate() {
+    if (form.message.trim() && !untouchedGen && !window.confirm('Ganti isi pesan dengan pesan baru hasil generate?')) return
+    const seed = newSeed()
+    const text = buildMessage(seed, activeCodes.find((c) => c.code === usedCode) || null).slice(0, MAX_LEN)
+    setGen({ seed, text })
+    setForm((f) => ({ ...f, message: text }))
+  }
+
   function pickCode(next) {
     const el = textRef.current
     const m = form.message
+    if (untouchedGen) {
+      const text = buildMessage(gen.seed, activeCodes.find((c) => c.code === next) || null).slice(0, MAX_LEN)
+      setGen({ ...gen, text })
+      return setForm((f) => ({ ...f, message: text }))
+    }
     if (usedCode && next) return setForm((f) => ({ ...f, message: f.message.replace(codeRe(usedCode), next).slice(0, MAX_LEN) }))
-    if (usedCode) return setForm((f) => ({ ...f, message: f.message.replace(new RegExp(`[ \\t]*${codeRe(usedCode).source}`, 'i'), '') }))
+    if (usedCode) {
+      // Hapus seluruh baris "Kode Voucher : KODE", atau hanya kodenya kalau ada di tengah kalimat
+      const line = new RegExp(`^[^\\n]*Kode Voucher[^\\n]*${codeRe(usedCode).source}[^\\n]*(\\n|$)`, 'im')
+      const word = new RegExp(`[ \\t]*(\\*\\*)?${codeRe(usedCode).source}(\\*\\*)?`, 'i')
+      return setForm((f) => ({ ...f, message: line.test(f.message) ? f.message.replace(line, '') : f.message.replace(word, '') }))
+    }
     if (!next) return
+    // Ada baris "Kode Voucher :" yang masih kosong → isi di situ
+    const slot = /^([^\n]*Kode Voucher\s*:)[ \t]*$/im
+    if (slot.test(m)) return setForm((f) => ({ ...f, message: f.message.replace(slot, `$1 **${next}**`).slice(0, MAX_LEN) }))
     // Belum ada kode: sisipkan di posisi kursor (atau di akhir pesan)
     const focused = el && document.activeElement === el
     const start = focused ? el.selectionStart : m.length
@@ -237,7 +263,13 @@ export default function AnnounceAdmin() {
             <div>
               <div className="flex items-baseline justify-between gap-3">
                 <label className="label" htmlFor="a-msg">Pesan</label>
-                <span className={`text-[12px] tabular-nums ${count > MAX_LEN - 100 ? 'text-gold-soft' : 'text-muted'}`}>{count}/{MAX_LEN}</span>
+                <div className="flex items-center gap-3">
+                  <button type="button" onClick={generate} disabled={busyAll} className="btn-ghost py-1 px-3 text-sm"
+                    title="Buat pesan acak siap kirim. Klik lagi untuk pesan lain.">
+                    {gen ? '🎲 Generate lagi' : '✨ Generate pesan'}
+                  </button>
+                  <span className={`text-[12px] tabular-nums ${count > MAX_LEN - 100 ? 'text-gold-soft' : 'text-muted'}`}>{count}/{MAX_LEN}</span>
+                </div>
               </div>
               <textarea id="a-msg" ref={textRef} rows={7} maxLength={MAX_LEN}
                 placeholder={'HALO GUYS HARI INI ADA DISKON 20% 🔥\nINI VOUCHER NYA : HEMAT20\nBerlaku sampai besok, buruan order!'}
@@ -404,8 +436,9 @@ function DiscordPreview({ title, text, images, empty = 'Pesan muncul di sini.' }
 
 /** Markdown Discord sederhana: **tebal**, *miring*, __garis bawah__, ~~coret~~, `kode` */
 function DiscordText({ text }) {
-  const parts = text.split(/(\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\*[^*\n]+\*)/g)
+  const parts = text.split(/(<#\d+>|\*\*[^*]+\*\*|__[^_]+__|~~[^~]+~~|`[^`]+`|\*[^*\n]+\*)/g)
   return parts.map((p, i) => {
+    if (/^<#\d+>$/.test(p)) return <span key={i} className="rounded px-0.5 bg-[#5865f2]/30 text-[#c9cdfb] font-medium">#{CHANNEL_NAMES[p.slice(2, -1)] || 'channel'}</span>
     if (/^\*\*.+\*\*$/s.test(p)) return <strong key={i} className="font-bold">{p.slice(2, -2)}</strong>
     if (/^__.+__$/s.test(p)) return <u key={i}>{p.slice(2, -2)}</u>
     if (/^~~.+~~$/s.test(p)) return <s key={i}>{p.slice(2, -2)}</s>

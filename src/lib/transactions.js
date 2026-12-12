@@ -152,6 +152,33 @@ export async function splitSaldo() {
   return data
 }
 
+/**
+ * Hapus foto bukti payment semua transaksi di lembar yang sudah ditutup Bagi 2
+ * (dibuat sebelum Bagi 2 terakhir). Data transaksi tetap ada, ditandai proof_deleted_at.
+ * return { count, ids, at }
+ */
+export async function purgeClosedProofs(lastSplitAt) {
+  if (!lastSplitAt) return { count: 0, ids: [], at: null }
+  // Pastikan migrasi 023 sudah ada, supaya penghapusan tidak tercatat sebagai "diedit"
+  const check = await supabase.from(TABLE).select('proof_deleted_at').limit(1)
+  if (check.error) {
+    if (/proof_deleted_at/.test(check.error.message)) throw new Error('Database belum di-update. Jalankan file supabase/migration-023-hapus-bukti-lembar-lama.sql di Supabase SQL Editor.')
+    throw check.error
+  }
+  const { data, error } = await supabase.from(TABLE).select('id, proof_path').not('proof_path', 'is', null).lt('created_at', lastSplitAt)
+  if (error) throw error
+  if (!data.length) return { count: 0, ids: [], at: null }
+  const at = new Date().toISOString()
+  for (let i = 0; i < data.length; i += 100) {
+    const part = data.slice(i, i + 100)
+    const { error: e1 } = await supabase.storage.from(BUCKET).remove(part.map((r) => r.proof_path))
+    if (e1) throw e1
+    const { error: e2 } = await supabase.from(TABLE).update({ proof_path: null, proof_deleted_at: at }).in('id', part.map((r) => r.id))
+    if (e2) throw e2
+  }
+  return { count: data.length, ids: data.map((r) => r.id), at }
+}
+
 export async function deleteSplit(id) {
   const { error } = await supabase.from('saldo_splits').delete().eq('id', id)
   if (error) throw friendly(error)

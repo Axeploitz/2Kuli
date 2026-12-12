@@ -4,7 +4,7 @@ import { useNoIndex } from '../lib/useNoIndex'
 import { fmtDate, num, rupiah } from '../lib/format'
 import {
   checkOwner, createTransaction, deleteSplit, deleteTransaction, listSplits, listTransactions, ownerDirectory, canVerifyPayment, setTxStatus, setSplitAck,
-  signedUrls, splitSaldo, updateTransaction,
+  purgeClosedProofs, signedUrls, splitSaldo, updateTransaction,
 } from '../lib/transactions'
 import TopupToggle from '../components/TopupToggle'
 import SaldoShares, { accountsOf, ackOf } from '../components/SaldoShares'
@@ -192,12 +192,23 @@ export default function Dashboard() {
 
   async function handleSplit() {
     if (half <= 0 || splitLocked) return
-    if (!window.confirm(`Bagi 2 saldo ${rupiah(half * 2)}?\n\nJustAxe dan Thalvior masing-masing mendapat ${rupiah(half)}.\nSaldo kembali ke ${rupiah(saldo - half * 2)}.`)) return
+    if (!window.confirm(`Bagi 2 saldo ${rupiah(half * 2)}?\n\nJustAxe dan Thalvior masing-masing mendapat ${rupiah(half)}.\nSaldo kembali ke ${rupiah(saldo - half * 2)}.\n\nFoto bukti payment di lembar yang ditutup akan dihapus untuk menghemat penyimpanan. Data transaksinya tetap ada.`)) return
     setSplitting(true)
     try {
       const row = await splitSaldo()
       setSplits((list) => [{ ...row, saldo_split_acks: [] }, ...list])
       setNotice(`Saldo dibagi: ${rupiah(row.share)} untuk tiap owner.`)
+      // Lembar ditutup → hapus foto bukti payment-nya (data transaksi tetap)
+      try {
+        const purged = await purgeClosedProofs(row.created_at)
+        if (purged.count) {
+          const gone = new Set(purged.ids)
+          setRows((list) => list.map((r) => (gone.has(r.id) ? { ...r, proof_path: null, proof_deleted_at: purged.at } : r)))
+          setNotice(`Saldo dibagi: ${rupiah(row.share)} untuk tiap owner. ${purged.count} foto bukti lembar lama dihapus.`)
+        }
+      } catch (e) {
+        setError('Saldo sudah dibagi, tapi foto bukti lembar lama gagal dihapus: ' + e.message)
+      }
     } catch (e) {
       setError('Gagal membagi saldo: ' + e.message)
     }
@@ -205,7 +216,7 @@ export default function Dashboard() {
   }
 
   async function handleUndoSplit(s) {
-    if (!window.confirm(`Batalkan pembagian ${rupiah(s.amount)}?\nUang ${rupiah(s.amount)} kembali ke Saldo.`)) return
+    if (!window.confirm(`Batalkan pembagian ${rupiah(s.amount)}?\nUang ${rupiah(s.amount)} kembali ke Saldo.\n\nFoto bukti yang sudah dihapus saat Bagi 2 tidak bisa dikembalikan (data transaksi tetap ada).`)) return
     try {
       await deleteSplit(s.id)
       setSplits((list) => list.filter((x) => x.id !== s.id))
@@ -270,7 +281,7 @@ export default function Dashboard() {
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`
     const lines = [
       ['Tanggal', 'Username', 'Nominal', 'Robux', 'Catatan', 'Ada bukti', 'Dicatat oleh', 'Uang masuk', 'Diproses', 'Metode', 'Metode bayar', 'Lembar', 'Diedit oleh'].join(','),
-      ...filtered.map((r) => [r.purchase_date, esc(r.buyer_username), r.amount, r.robux, esc(r.notes), r.proof_path ? 'ya' : 'tidak', esc(nameOf(r)), r.payment_verified ? 'ya' : 'belum', r.processed ? 'ya' : 'belum', r.via === 'username' ? 'Via Username' : 'Via Payouts', methodOf(r) === 'qris' ? 'QRIS' : 'Transfer Bank', sheetOf(r), r.edited_at ? esc(nameOfId(r.edited_by)) : ''].join(',')),
+      ...filtered.map((r) => [r.purchase_date, esc(r.buyer_username), r.amount, r.robux, esc(r.notes), r.proof_path ? 'ya' : r.proof_deleted_at ? 'dihapus (Bagi 2)' : 'tidak', esc(nameOf(r)), r.payment_verified ? 'ya' : 'belum', r.processed ? 'ya' : 'belum', r.via === 'username' ? 'Via Username' : 'Via Payouts', methodOf(r) === 'qris' ? 'QRIS' : 'Transfer Bank', sheetOf(r), r.edited_at ? esc(nameOfId(r.edited_by)) : ''].join(',')),
     ]
     const blob = new Blob(['﻿' + lines.join('\n')], { type: 'text/csv;charset=utf-8' })
     const a = document.createElement('a')
@@ -624,6 +635,9 @@ function Stat({ label, value, sub, accent, tag }) {
 
 function Thumb({ row, url, onOpen }) {
   const base = 'w-14 h-14 rounded-lg shrink-0'
+  if (!row.proof_path && row.proof_deleted_at) {
+    return <span title="Foto bukti dihapus otomatis setelah Bagi 2 (data transaksi tetap)" className={`${base} inline-grid place-items-center text-center leading-tight border border-dashed border-line text-[10px] text-muted/80`}>Dihapus<br />(Bagi 2)</span>
+  }
   if (!row.proof_path) return <span className={`${base} inline-grid place-items-center border border-dashed border-line-strong text-[11px] text-muted`}>Kosong</span>
   if (!url) return <span className={`${base} inline-block bg-raised animate-pulse`} />
   return (

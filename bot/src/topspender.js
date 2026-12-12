@@ -296,6 +296,18 @@ function enqueue(opts) {
 }
 
 /** Minta refresh (digabung kalau ada beberapa transaksi beruntun) */
+/**
+ * Peringkat Top Spender (total semua transaksi) untuk buyer ini, dicocokkan lewat akun Discord atau akun Roblox.
+ * return nomor peringkat (1 = teratas) atau null kalau belum pernah belanja / data belum siap.
+ */
+export async function spenderRank(discordId, robloxId) {
+  const data = latest && Date.now() - latest.at < 5 * 60_000 ? latest : await computeRanking().catch(() => latest)
+  if (!data) return null
+  const rk = robloxId ? `id:${robloxId}` : null
+  const g = data.ranking.find((x) => (discordId && x.discordId === discordId) || (rk && x.accounts?.has(rk)))
+  return g?.rank ?? null
+}
+
 export function refreshTopSpender() {
   if (!client) return
   clearTimeout(timer)

@@ -758,7 +758,7 @@ async function createTicketIn(interaction, via, lang, promoCode = '') {
     return autoDismiss(interaction, 15_000)
   }
 
-  const promo = promoCode ? await checkPromo(promoCode, user.id, null, roblox.id, await promoLimit(user.id, roblox.id)) : null
+  const promo = promoCode ? await checkPromo(promoCode, user.id, null, roblox.id, await promoLimit(user.id)) : null
   await openTicketChannel(interaction, roblox, via, lang, promo)
   await alertUsedPromo(interaction, promo)
 }
@@ -945,11 +945,12 @@ const PROMO_REASON = {
 const promoReason = (r) => L(...(PROMO_REASON[r] || PROMO_REASON.not_found))
 const promoValueText = (p) => (p.kind === 'percent' ? `${p.value}%` : rupiah(p.value))
 
-// Top 3 Spender (total semua transaksi) boleh memakai setiap kode 2x, buyer lain 1x
+// Benefit: akun Discord yang masuk Top 3 Spender (total semua transaksi) boleh memakai setiap kode 2x,
+// untuk username Roblox mana pun. Buyer lain 1x per akun Discord & per akun Roblox.
 const TOP_PROMO_RANKS = 3
 const TOP_PROMO_LIMIT = 2
-async function promoLimit(discordId, robloxId) {
-  const r = await spenderRank(discordId, robloxId).catch(() => null)
+async function promoLimit(discordId) {
+  const r = await spenderRank(discordId).catch(() => null)
   return r && r <= TOP_PROMO_RANKS ? TOP_PROMO_LIMIT : 1
 }
 
@@ -1105,7 +1106,7 @@ async function handleOrder(interaction) {
   const buyerId = ticketOwnerId(interaction.channel) || interaction.user.id
   // Kode yang dibawa di customId dicek ulang (bisa saja sudah habis / dinonaktifkan di website)
   const ref = `discord:${interaction.channel.id}`
-  const promoOf = async (code) => (code ? checkPromo(code, buyerId, ref, robloxId, await promoLimit(buyerId, robloxId)) : null)
+  const promoOf = async (code) => (code ? checkPromo(code, buyerId, ref, robloxId, await promoLimit(buyerId)) : null)
   if (action === 'select') {
     const robux = Number(interaction.values[0])
     const code = robuxStr // select: order:select:id:name:KODE
@@ -1182,7 +1183,7 @@ async function handleOrder(interaction) {
   }
   if (action === 'approve') {
     await interaction.update({ content: bi(`✅ Dicek manual oleh ${interaction.user}: eligible.`, `✅ Checked manually by ${interaction.user}: eligible.`), components: [] })
-    return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via, robuxStr ? await checkPromo(robuxStr, buyerId, null, robloxId, await promoLimit(buyerId, robloxId)) : null))
+    return interaction.channel.send(orderSelectMessage(robloxId, robloxName, null, via, robuxStr ? await checkPromo(robuxStr, buyerId, null, robloxId, await promoLimit(buyerId)) : null))
   }
   if (action === 'reject') {
     await interaction.update({ content: bi(`❌ Dicek manual oleh ${interaction.user}: tidak eligible.`, `❌ Checked manually by ${interaction.user}: not eligible.`), components: [] })

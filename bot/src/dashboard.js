@@ -259,8 +259,9 @@ const promoTableMissing = (error) => /promo_|redeem_promo/.test(error?.message |
  * Cek kode tanpa memakainya (saat buyer mengetik kode). Kuota baru benar-benar diambil saat Payment.
  * return { ok: true, code, kind, value, expires_at, min_robux } | { ok: false, reason }
  * reason: invalid | not_found | inactive | not_started | expired | limit | used | used_roblox | unavailable
- * robloxId: akun Roblox penerima. Batas berlaku per akun Discord DAN per akun Roblox.
- * limit: berapa kali akun ini boleh memakai kode yang sama (1 biasa, 2 untuk Top 3 Spender).
+ * robloxId: akun Roblox penerima. Buyer biasa: 1x per akun Discord DAN 1x per akun Roblox.
+ * limit: berapa kali akun Discord ini boleh memakai kode yang sama (1 biasa, 2 untuk Top 3 Spender;
+ *        untuk Top 3 batas per akun Roblox tidak berlaku).
  */
 export async function checkPromo(rawCode, discordUserId, ticketRef = null, robloxId = null, limit = 1) {
   const code = normalizeCode(rawCode)
@@ -278,7 +279,8 @@ export async function checkPromo(rawCode, discordUserId, ticketRef = null, roblo
   if (ticketRef && (mine || []).some((r) => r.ticket_ref === ticketRef)) return good((mine || []).length - 1)
   const usedCount = (mine || []).length
   if (usedCount >= limit) return { ok: false, reason: 'used', code, limit }
-  if (robloxId && await robloxUses(c, String(robloxId), ticketRef) >= limit) return { ok: false, reason: 'used_roblox', code, limit }
+  // Batas per akun Roblox hanya untuk buyer biasa. Top 3 Spender bebas memakai jatahnya untuk username Roblox mana pun.
+  if (limit === 1 && robloxId && await robloxUses(c, String(robloxId), ticketRef) >= 1) return { ok: false, reason: 'used_roblox', code, limit }
   if (!c.active) return { ok: false, reason: 'inactive', code }
   if (new Date(c.starts_at) > new Date()) return { ok: false, reason: 'not_started', code, starts_at: c.starts_at }
   if (c.expires_at && new Date(c.expires_at) <= new Date()) return { ok: false, reason: 'expired', code }

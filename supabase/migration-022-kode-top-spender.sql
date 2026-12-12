@@ -2,8 +2,11 @@
 -- Migrasi 022: Top 3 Spender boleh memakai kode promo 2x
 --   Sebelumnya 1 akun Discord hanya boleh punya 1 baris pemakaian per kode
 --   (unique code_id + discord_user_id). Sekarang batasnya dikirim bot lewat
---   p_limit: 1 untuk buyer biasa, 2 untuk Top 3 Spender (total semua transaksi).
---   Tetap berlaku per akun Discord DAN per akun Roblox.
+--   p_limit: 1 untuk buyer biasa, 2 untuk akun Discord yang masuk Top 3 Spender
+--   (total semua transaksi).
+--   Buyer biasa: 1x per akun Discord DAN 1x per akun Roblox.
+--   Top 3 Spender: 2x per akun Discord, bebas untuk username Roblox mana pun
+--   (username yang sama boleh 2x), jadi batas per akun Roblox tidak berlaku.
 -- Jalankan SETELAH migration-021. Aman dijalankan ulang.
 -- =====================================================================
 
@@ -38,7 +41,7 @@ begin
   select count(*) into n from public.promo_redemptions where code_id = c.id and discord_user_id = p_user;
   if n >= lim then return jsonb_build_object('ok', false, 'reason', 'used'); end if;
 
-  if p_roblox is not null then
+  if p_roblox is not null and lim = 1 then -- batas per akun Roblox hanya untuk buyer biasa
     select count(*) into n from public.promo_redemptions where code_id = c.id and roblox_user_id = p_roblox and ticket_ref is distinct from p_ref;
     if n >= lim then return jsonb_build_object('ok', false, 'reason', 'used_roblox'); end if;
   end if;

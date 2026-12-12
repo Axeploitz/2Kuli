@@ -1016,6 +1016,11 @@ const robuxText = (n) => `R$ ${n.toLocaleString('id-ID')}`
 function orderSelectMessage(robloxId, robloxName, selected, via = 'payout', promo = null) {
   const deal = { pct: discountPct, promo: okPromo(promo) }
   const code = deal.promo?.code || ''
+  // Kode dengan minimal pembelian: menu hanya berisi jumlah yang dapat potongan (tanpa kode = semua jumlah)
+  const min = deal.promo?.min_robux || 0
+  const eligible = PRICES[via].filter(([n]) => n >= min)
+  const options = min && eligible.length ? eligible : PRICES[via]
+  const filtered = options.length < PRICES[via].length
   const embed = new EmbedBuilder()
     .setColor(GOLD)
     .setAuthor({ name: L('Langkah 1 · Pilih jumlah', 'Step 1 · Choose amount') })
@@ -1026,13 +1031,14 @@ function orderSelectMessage(robloxId, robloxName, selected, via = 'payout', prom
       ...(selected ? [`${L('Pilihan sebelumnya', 'Previous choice')}: **${robuxText(selected)}**`] : []),
       ...(discountPct ? [`🏷️ ${L(`Sedang diskon **${discountPct}%**, harga di menu sudah termasuk diskon.`, `**${discountPct}% OFF** right now, menu prices already include the discount.`)}`] : []),
       ...promoLines(promo),
+      ...(filtered ? [`-# ${L(`Menu hanya menampilkan jumlah yang dapat potongan kode **${code}** (mulai ${robuxText(min)}). Mau jumlah lain? Kosongkan kode lewat tombol 🎟️.`, `The menu only shows amounts that get the **${code}** discount (from ${robuxText(min)}). Want another amount? Clear the code with the 🎟️ button.`)}`] : []),
       '',
       bi('Pilih jumlah Robux dari menu di bawah.', 'Choose the Robux amount from the menu below.'),
     ].join('\n'))
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`order:select:${robloxId}:${robloxName}:${code}`)
     .setPlaceholder(L('Pilih jumlah Robux…', 'Choose Robux amount…'))
-    .addOptions(PRICES[via].map(([n, price]) => {
+    .addOptions(options.map(([n, price]) => {
       const q = quote(n, via, deal)
       return {
         label: `${robuxText(n)} · ${rupiah(q.price)}`,
@@ -1113,9 +1119,10 @@ async function handleOrder(interaction) {
     await interaction.deferUpdate()
     const promo = raw ? await promoOf(raw) : null
     const robux = Number(robuxStr)
-    await interaction.editReply(robux
+    const belowMin = promo?.ok && promo.min_robux && robux && robux < promo.min_robux
+    await interaction.editReply(robux && !belowMin
       ? orderConfirmMessage(robloxId, robloxName, robux, via, promo)
-      : orderSelectMessage(robloxId, robloxName, null, via, promo))
+      : orderSelectMessage(robloxId, robloxName, robux || null, via, promo))
     return alertUsedPromo(interaction, promo)
   }
   if (action === 'pay') {

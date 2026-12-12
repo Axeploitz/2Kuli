@@ -3,8 +3,25 @@
 export const GROUP_ID = Number(process.env.ROBLOX_GROUP_ID || 559137025)
 export const GROUP_URL = process.env.ROBLOX_GROUP_URL || `https://www.roblox.com/share/g/${GROUP_ID}`
 
+/**
+ * fetch ke Roblox dengan coba ulang otomatis: API Roblox kadang lambat / timeout sesaat.
+ * Coba sampai 3x (timeout 10 detik per percobaan) untuk timeout, gangguan jaringan, 429 dan 5xx.
+ */
+async function fetchRetry(url, init = {}, tries = 3) {
+  for (let i = 1; ; i++) {
+    try {
+      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) })
+      if ((res.status === 429 || res.status >= 500) && i < tries) throw Object.assign(new Error(`HTTP ${res.status}`), { retry: true })
+      return res
+    } catch (e) {
+      if (i >= tries) throw e
+      await new Promise((r) => setTimeout(r, 1000 * i))
+    }
+  }
+}
+
 async function get(url, init) {
-  const res = await fetch(url, { ...init, signal: AbortSignal.timeout(8000), headers: { 'Content-Type': 'application/json', ...init?.headers } })
+  const res = await fetchRetry(url, { ...init, headers: { 'Content-Type': 'application/json', ...init?.headers } })
   if (res.status === 429) throw new Error('Roblox sedang membatasi request, coba lagi sebentar.')
   if (!res.ok) throw new Error(`Roblox API error ${res.status}`)
   return res.json()
@@ -81,7 +98,7 @@ export async function payoutEligibility(userId) {
 /** Open Cloud: GET /cloud/v2/groups/{id}/memberships?filter=user == 'users/{userId}' */
 export async function groupJoinDate(userId) {
   const url = `https://apis.roblox.com/cloud/v2/groups/${GROUP_ID}/memberships?maxPageSize=1&filter=${encodeURIComponent(`user == 'users/${userId}'`)}`
-  const res = await fetch(url, { headers: { 'x-api-key': process.env.ROBLOX_API_KEY }, signal: AbortSignal.timeout(8000) })
+  const res = await fetchRetry(url, { headers: { 'x-api-key': process.env.ROBLOX_API_KEY } })
   if (!res.ok) throw new Error(`HTTP ${res.status} ${(await res.text()).slice(0, 120)}`)
   const d = await res.json()
   const m = d.groupMemberships?.[0]

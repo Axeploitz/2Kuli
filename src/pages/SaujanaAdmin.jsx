@@ -264,9 +264,14 @@ export default function SaujanaAdmin() {
                 <Stat label="Periode" value={analysis.period || '–'} />
                 <Stat label="Pembelian Saujana" value={analysis.purchases.toLocaleString('id-ID')} />
                 <Stat label="Pembeli" value={analysis.buyers.toLocaleString('id-ID')} />
-                <Stat label="Total Robux" value={`R$ ${fmtRobux(analysis.robux)}`} />
+                <Stat label="Dibayar semua pemain" value={`R$ ${fmtRobux(analysis.robux)}`} />
               </div>
               <p className="text-[12px] text-muted mt-2">
+                Total semua pembeli dari kolom <b>Price</b> (harga yang dibayar pemain, dipakai untuk peringkat). Masuk ke grup (kolom <b>Revenue</b>, setelah potongan Roblox ±30%):{' '}
+                <b className="text-fg">R$ {fmtRobux(Math.round(analysis.revenue))}</b>
+                {analysis.heldRevenue > 0 && <>, R$ {fmtRobux(Math.round(analysis.heldRevenue))} di antaranya masih <i>Held</i> (belum cair)</>}.
+              </p>
+              <p className="text-[12px] text-muted mt-1">
                 {analysis.files.join(', ')} · {Object.entries(analysis.byType).map(([k, v]) => `${k}: R$ ${fmtRobux(v)}`).join(' · ')}
                 {analysis.other > 0 && ` · ${analysis.other.toLocaleString('id-ID')} transaksi game lain tidak dihitung`}
               </p>

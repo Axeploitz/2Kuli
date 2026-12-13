@@ -66,7 +66,7 @@ export function periodLabel(from, to) {
  */
 export async function readFiles(files) {
   const seen = new Set()
-  const sales = [] // { buyer, t, type, price }
+  const sales = [] // { buyer, t, type, price, revenue, held }
   let rows = 0, other = 0, first = null, last = null
   for (const file of files) {
     const data = parseCsv(await file.text())
@@ -80,7 +80,7 @@ export async function readFiles(files) {
       const price = Number(r.Price) || 0
       const t = r['Date and Time']
       if (price <= 0 || !/^\d+$/.test(r['Buyer User Id']) || !t) continue
-      sales.push({ buyer: r['Buyer User Id'], t, type: r['Asset Type'], price })
+      sales.push({ buyer: r['Buyer User Id'], t, type: r['Asset Type'], price, revenue: Number(r.Revenue) || 0, held: /held/i.test(r['Hold Status'] || '') })
       if (!first || t < first) first = t
       if (!last || t > last) last = t
     }
@@ -94,7 +94,7 @@ export async function readFiles(files) {
 export function rankSales(data, fromDate, toDate) {
   const byBuyer = new Map()
   const byType = {}
-  let robux = 0
+  let robux = 0, revenue = 0, heldRevenue = 0
   for (const s of data.sales) {
     const day = s.t.slice(0, 10)
     if ((fromDate && day < fromDate) || (toDate && day > toDate)) continue
@@ -104,10 +104,12 @@ export function rankSales(data, fromDate, toDate) {
     byBuyer.set(s.buyer, b)
     byType[s.type] = (byType[s.type] || 0) + s.price
     robux += s.price
+    revenue += s.revenue
+    if (s.held) heldRevenue += s.revenue
   }
   const ranking = [...byBuyer.values()].sort((a, b) => b.total - a.total || b.purchases - a.purchases)
   return {
-    files: data.files, rows: data.rows, other: data.other, robux, byType, fromDate, toDate,
+    files: data.files, rows: data.rows, other: data.other, robux, revenue, heldRevenue, byType, fromDate, toDate,
     buyers: ranking.length, purchases: ranking.reduce((s, b) => s + b.purchases, 0),
     period: periodLabel(`${fromDate}T00:00:00Z`, `${toDate}T00:00:00Z`),
     top: ranking.slice(0, 10).map((b, i) => ({ rank: i + 1, ...b, total: Math.round(b.total) })),

@@ -4,9 +4,10 @@ import { useNoIndex } from '../lib/useNoIndex'
 import { supabase } from '../lib/supabase'
 import { checkOwner, ownerDirectory } from '../lib/transactions'
 import {
-  TOP_N, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
+  CLOSING, TOP_N, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
 } from '../lib/saujana'
 import DashboardHeader from '../components/DashboardHeader'
+import DiscordChannelPreview from '../components/DiscordChannelPreview'
 
 const fmtDateTime = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const CHANNEL = '#top-spender-saujana'
@@ -24,10 +25,13 @@ const STATUS = {
 const WORKING = ['resolve', 'resolving', 'pending', 'sending']
 
 const memberLabel = (c) => c.global_name && c.global_name !== c.username ? `${c.global_name} (${c.username})` : c.username
-const labelOf = (e) => {
-  if (!e.discord_id) return null
-  const c = (e.candidates || []).find((x) => x.id === e.discord_id)
-  return c ? c.global_name || c.username : e.discord_id
+/** Nama yang tampil di mention Discord: nickname server → display name → username */
+const mentionName = (entries) => (id) => {
+  for (const e of entries) {
+    const c = (e.candidates || []).find((x) => x.id === id)
+    if (c && !c.missing) return c.nick || c.global_name || c.username
+  }
+  return null
 }
 
 export default function SaujanaAdmin() {
@@ -142,7 +146,8 @@ export default function SaujanaAdmin() {
     }
   }
 
-  const setEntry = (row, rank, patch) => saveEntries(row, row.entries.map((e) => (e.rank === rank ? { ...e, ...patch } : e)))
+  const setEntry = (row, rank, patch, refresh = false) =>
+    saveEntries(row, row.entries.map((e) => (e.rank === rank ? { ...e, ...patch } : e)), refresh ? { status: 'resolve', error: null } : {})
 
   function searchDiscord(row, rank, query) {
     const q = query.trim()
@@ -359,17 +364,25 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
       <ul>
         {entries.map((e) => (
           <EntryRow key={e.rank} e={e} url={urls[e.card]} disabled={working || saving} result={resultOf(e.rank)}
-            onChange={(patch) => onEntry(row, e.rank, patch)} onSearch={(q) => onSearch(row, e.rank, q)} />
+            onChange={(patch, refresh) => onEntry(row, e.rank, patch, refresh)} onSearch={(q) => onSearch(row, e.rank, q)} />
         ))}
       </ul>
 
       <div className="px-4 sm:px-5 py-4 border-t border-line">
-        <p className="text-[12px] text-muted mb-1.5">Pesan penutup (dikirim setelah TOP {entries.length}):</p>
-        <pre className="rounded-lg bg-[#313338] text-[#dbdee1] px-3 py-2.5 text-[12px] whitespace-pre-wrap break-words">{`# TOP SPENDER SAUJANA 💖
-Leaderboard Top Spender Saujana akan diperbarui setiap bulan. Terima kasih atas dukungan kalian! ❤️
-The Saujana Top Spender Leaderboard will be updated every month. Thank you for your support! ❤️
-\`\`\`Data diambil dari laporan Sales Of Goods komunitas.\`\`\`
-\`\`\`Data is sourced from the community's Sales Of Goods reports.\`\`\``}</pre>
+        <h3 className="font-display font-bold tracking-tight mb-1">👁️ Preview di Discord</h3>
+        <p className="text-[12px] text-muted mb-3">Tampilan yang akan muncul di {CHANNEL}: TOP 1–{entries.length} lalu pesan penutup, dikirim berurutan oleh bot.</p>
+        <DiscordChannelPreview
+          channelName={row.source?.channel_name || CHANNEL.slice(1)}
+          bot={row.source?.bot}
+          mention={mentionName(entries)}
+          messages={[
+            ...entries.map((e) => ({
+              content: entryMessage(e),
+              image: { url: urls[e.card], width: 1600, height: 700, placeholder: e.card_error ? 'Gambar gagal dibuat' : 'Gambar profil sedang dibuat…' },
+            })),
+            { content: CLOSING },
+          ]}
+        />
         {closing && (closing.ok
           ? <a href={closing.url} target="_blank" rel="noreferrer" className="inline-block mt-2 rounded-md bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok hover:bg-ok/20">✓ Penutup terkirim ↗</a>
           : <span className="inline-block mt-2 rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ Penutup: {closing.error}</span>)}
@@ -401,7 +414,7 @@ function EntryRow({ e, url, disabled, result, onChange, onSearch }) {
   function saveManual() {
     const id = manual.trim().replace(/[<@!>]/g, '')
     if (!/^\d{15,21}$/.test(id)) return window.alert('ID Discord berupa 17–20 digit angka. Di Discord: klik kanan akun → Copy User ID.')
-    onChange({ discord_id: id })
+    onChange({ discord_id: id }, !(e.candidates || []).some((c) => c.id === id)) // ID baru: bot ambil nama akunnya
     setShowManual(false)
     setManual('')
   }
@@ -446,7 +459,6 @@ function EntryRow({ e, url, disabled, result, onChange, onSearch }) {
           {!candidates.length && e.name && <p className="text-[12px] text-muted mt-1">Tidak ketemu otomatis. Cari nama Discordnya, isi ID manual, atau kirim tanpa tag.</p>}
         </div>
 
-        <pre className="rounded-lg bg-[#313338] text-[#dbdee1] px-3 py-2.5 text-[12px] whitespace-pre-wrap break-words">{entryMessage(e, labelOf(e))}</pre>
         {result && (result.ok
           ? <a href={result.url} target="_blank" rel="noreferrer" className="inline-block rounded-md bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok hover:bg-ok/20">✓ Terkirim ↗</a>
           : <span className="inline-block rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ {result.error}</span>)}

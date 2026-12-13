@@ -151,7 +151,15 @@ const THANKS = 'Thank you for your incredible support and generosity. Your contr
 export const fmtRobux = (n) => Number(n || 0).toLocaleString('de-DE')
 
 /** Sama persis dengan pesan yang dikirim bot (bot/src/saujana.js) */
-export function entryMessage(e, label) {
-  const tag = e.discord_id ? `@${label || e.discord_id}` : `@${e.name || e.roblox_id}`
+export function entryMessage(e) {
+  const tag = e.discord_id ? `<@${e.discord_id}>` : `@${e.name || e.roblox_id}`
   return `${e.rank > 1 ? '=================================\n\n' : ''}# TOP ${e.rank} ${tag} 💖\n\`\`\`${THANKS}\`\`\`\n**TOTAL : ${fmtRobux(e.total)} Robux**`
 }
+
+export const CLOSING = [
+  '# TOP SPENDER SAUJANA 💖',
+  'Leaderboard Top Spender Saujana akan diperbarui setiap bulan. Terima kasih atas dukungan kalian! ❤️',
+  'The Saujana Top Spender Leaderboard will be updated every month. Thank you for your support! ❤️',
+  '```Data diambil dari laporan Sales Of Goods komunitas.```',
+  "```Data is sourced from the community's Sales Of Goods reports.```",
+].join('\n')

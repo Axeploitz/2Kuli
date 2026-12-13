@@ -215,6 +215,17 @@ async function findDiscord(guild, entry) {
     }
   }
   const candidates = [...found.values()].sort((a, b) => b.score - a.score).slice(0, 6)
+  // ID Discord yang diisi manual oleh owner: ambil namanya supaya preview di website sama dengan Discord
+  if (entry.discord_id && !candidates.some((c) => c.id === entry.discord_id)) {
+    const m = await guild.members.fetch(entry.discord_id).catch(() => null)
+    if (m) candidates.push({ ...memberInfo(m), score: 0, note: 'Diisi manual' })
+    else {
+      const u = await client.users.fetch(entry.discord_id).catch(() => null)
+      candidates.push(u
+        ? { id: u.id, username: u.username, global_name: u.globalName || null, nick: null, avatar: u.displayAvatarURL({ size: 64 }), score: 0, note: 'Diisi manual · tidak ada di server' }
+        : { id: entry.discord_id, username: null, global_name: null, nick: null, missing: true, score: 0, note: 'Akun tidak ditemukan' })
+    }
+  }
   const top = candidates[0]
   const auto = top && top.score >= 100 && !(candidates[1]?.score >= top.score) ? top.id : null
   return { candidates, auto }
@@ -232,11 +243,13 @@ async function doResolve(row) {
   const entries = []
   for (const e of row.entries || []) {
     const next = { ...e }
-    try {
+    // Kartu yang sudah ada tidak dibuat ulang (peringkat, total & periode tidak berubah)
+    if (!e.card) try {
       const { buffer, profile } = await renderCard(e, row.period)
       Object.assign(next, { name: profile.name, display_name: profile.displayName, headshot: profile.headshot })
       next.card = await uploadSaujanaCard(`saujana/${row.id}/${e.rank}-${e.roblox_id}.png`, buffer)
       next.card_v = Date.now()
+      delete next.card_error
     } catch (err) {
       next.card_error = err.message
       console.error(`Kartu Top Spender Saujana #${e.rank} gagal:`, err.message)
@@ -252,7 +265,14 @@ async function doResolve(row) {
     delete next.query
     entries.push(next)
   }
-  await updateSaujana(row.id, { entries, status: 'draft', error: null }, 'resolving')
+  // Nama, warna nama & foto bot di server: dipakai preview Discord di website
+  const me = await guild.members.fetchMe().catch(() => null)
+  const bot = me
+    ? { name: me.displayName, color: me.displayHexColor === '#000000' ? null : me.displayHexColor, avatar: me.displayAvatarURL({ size: 128 }) }
+    : { name: client.user.displayName, color: null, avatar: client.user.displayAvatarURL({ size: 128 }) }
+  const channel = await client.channels.fetch(SAUJANA_CHANNEL_ID).catch(() => null)
+  const source = { ...(row.source || {}), bot, channel_name: channel?.name || 'top-spender-saujana' }
+  await updateSaujana(row.id, { entries, source, status: 'draft', error: null }, 'resolving')
   console.log(`🏆 Top Spender Saujana siap dicek di website (${entries.length} akun)`)
 }
 

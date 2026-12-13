@@ -7,6 +7,7 @@ const TABS = [
   { to: '/owner/dashboard/payouts', label: 'Payouts' },
   { to: '/owner/dashboard/code', label: 'Code' },
   { to: '/owner/dashboard/announce', label: 'Announce' },
+  { to: '/owner/dashboard/saujana', label: 'Saujana' },
 ]
 
 // Header dashboard owner + menu tab (Transaksi / Update)

@@ -414,3 +414,57 @@ export async function downloadAnnounceImage(path) {
   if (error) throw error
   return { buffer: Buffer.from(await data.arrayBuffer()), name: path.split('/').pop() }
 }
+
+// ---------- Top Spender Saujana (menu Saujana di website) ----------
+const SAUJANA = 'saujana_leaderboards'
+
+export function watchSaujana(onChange) {
+  if (!dashboardEnabled) return
+  supabase
+    .channel('bot-saujana')
+    .on('postgres_changes', { event: '*', schema: 'public', table: SAUJANA }, (payload) => {
+      if (payload.new?.id) Promise.resolve(onChange(payload.new)).catch((e) => console.error('Top Spender Saujana gagal diproses:', e.message))
+    })
+    .subscribe()
+}
+
+export async function listWaitingSaujana() {
+  if (!dashboardEnabled) return []
+  const { data, error } = await supabase.from(SAUJANA).select('*').in('status', ['resolve', 'resolving', 'pending', 'sending']).order('created_at')
+  if (error) { if (!/saujana_leaderboards/.test(error.message)) console.error('Gagal membaca Top Spender Saujana:', error.message); return [] }
+  return data
+}
+
+export async function claimSaujana(id, from, to) {
+  const { data, error } = await supabase.from(SAUJANA).update({ status: to }).eq('id', id).in('status', [].concat(from)).select().maybeSingle()
+  if (error) throw error
+  return data
+}
+
+export async function updateSaujana(id, values, onlyIfStatus = null) {
+  let q = supabase.from(SAUJANA).update(values).eq('id', id)
+  if (onlyIfStatus) q = q.eq('status', onlyIfStatus)
+  const { error } = await q
+  if (error) throw error
+}
+
+/** Akun Discord yang pernah topup di 2Kuli memakai akun Roblox ini (paling baru dulu) */
+export async function discordIdsForRoblox(robloxId) {
+  if (!dashboardEnabled) return []
+  const { data } = await supabase.from('robux_transactions').select('buyer_discord_id')
+    .eq('buyer_user_id', robloxId).not('buyer_discord_id', 'is', null).order('created_at', { ascending: false }).limit(20)
+  return [...new Set((data || []).map((r) => r.buyer_discord_id))]
+}
+
+/** Simpan / ambil gambar kartu profil (bucket private "announce", folder saujana/) */
+export async function uploadSaujanaCard(path, buffer) {
+  const { error } = await supabase.storage.from('announce').upload(path, buffer, { contentType: 'image/png', upsert: true })
+  if (error) throw error
+  return path
+}
+
+export async function downloadSaujanaCard(path) {
+  const { data, error } = await supabase.storage.from('announce').download(path)
+  if (error) throw error
+  return Buffer.from(await data.arrayBuffer())
+}

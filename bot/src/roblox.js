@@ -120,3 +120,22 @@ async function eligibilityByJoinDate(userId) {
 }
 
 export const profileUrl = (id) => `https://www.roblox.com/users/${id}/profile`
+
+/** Data profil untuk kartu Top Spender: nama, foto avatar (badan & kepala), jumlah teman/follower. */
+export async function profileCardData(userId) {
+  const u = await findUserById(userId)
+  const thumb = async (kind, size) => {
+    try {
+      const d = await get(`https://thumbnails.roblox.com/v1/users/${kind}?userIds=${userId}&size=${size}&format=Png&isCircular=false`)
+      const t = d.data?.[0]
+      return t?.state === 'Completed' ? t.imageUrl : null
+    } catch { return null }
+  }
+  const count = async (path) => {
+    try { return (await get(`https://friends.roblox.com/v1/users/${userId}/${path}/count`)).count ?? null } catch { return null }
+  }
+  const [avatar, headshotUrl, friends, followers, following] = await Promise.all([
+    thumb('avatar', '720x720'), thumb('avatar-headshot', '420x420'), count('friends'), count('followers'), count('followings'),
+  ])
+  return { ...u, avatar, headshot: headshotUrl, friends, followers, following }
+}

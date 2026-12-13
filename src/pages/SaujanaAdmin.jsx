@@ -190,6 +190,21 @@ export default function SaujanaAdmin() {
     setSaving(false)
   }
 
+  // Pesan yang sudah terkirim di-edit bot mengikuti data & format terbaru (tanpa kirim ulang / ping)
+  async function editSent(row) {
+    if (!window.confirm(`Perbarui pesan yang sudah terkirim di ${CHANNEL} sesuai preview sekarang?\nPesan di-edit (tidak dikirim ulang, tidak ada ping @everyone).`)) return
+    setSaving(true)
+    try {
+      const fresh = syncPatch(row, majesty)?.majesty ?? row.majesty // tag Discord Majesty Member terbaru
+      await updateLeaderboard(row.id, { majesty: fresh, error: null, source: { ...row.source, edit_request: new Date().toISOString() } })
+      setNotice('Bot sedang memperbarui pesan di Discord…')
+      load(true)
+    } catch (e) {
+      setError(e.message)
+    }
+    setSaving(false)
+  }
+
   async function remove(row) {
     if (!window.confirm('Hapus leaderboard ini dari riwayat? Pesan yang sudah terkirim di Discord tidak ikut terhapus.')) return
     try {
@@ -333,7 +348,7 @@ export default function SaujanaAdmin() {
         {/* Leaderboard aktif */}
         {/* Leaderboard aktif; menu Majesty Member ada di atas preview Discord */}
         {active
-          ? <Editor row={active} urls={urls} saving={saving} onEntry={setEntry} onSearch={searchDiscord} onSend={send} majestyMenu={majestyMenu} />
+          ? <Editor row={active} urls={urls} saving={saving} onEntry={setEntry} onSearch={searchDiscord} onSend={send} onEditSent={editSent} majestyMenu={majestyMenu} />
           : <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Majesty Member">{majestyMenu}</section>}
 
         {/* Riwayat */}
@@ -386,7 +401,7 @@ function Stat({ label, value }) {
   )
 }
 
-function Editor({ row, urls, saving, onEntry, onSearch, onSend, majestyMenu }) {
+function Editor({ row, urls, saving, onEntry, onSearch, onSend, onEditSent, majestyMenu }) {
   const st = STATUS[row.status] || STATUS.draft
   const working = WORKING.includes(row.status)
   const entries = [...(row.entries || [])].sort((a, b) => a.rank - b.rank)
@@ -439,8 +454,23 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend, majestyMenu }) {
               : <span key={r.rank} className="rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ {r.label}: {r.error}</span>))}
           </div>
         )}
+        {['sent', 'partial'].includes(row.status) && (() => {
+          const editing = row.source?.edit_request && (!row.source.edited_at || row.source.edit_request > row.source.edited_at)
+          const log = row.source?.edit_log
+          return (
+            <div className="mt-4">
+              <button type="button" onClick={() => onEditSent(row)} disabled={saving || editing} className="btn-primary w-full py-3">
+                {editing ? 'Bot sedang memperbarui pesan…' : `✏️ Perbarui pesan di ${CHANNEL}`}
+              </button>
+              <p className="text-[12px] text-muted mt-1.5">
+                Pesan yang sudah terkirim di-edit sesuai preview di atas (tag Discord, Majesty Member, format terbaru). Tidak dikirim ulang dan tidak ada ping.
+                {!editing && log && ` Terakhir: ${log.filter((x) => x.ok).length} pesan diperbarui${log.some((x) => !x.ok) ? `, ${log.filter((x) => !x.ok).length} gagal` : ''}.`}
+              </p>
+            </div>
+          )
+        })()}
         <button type="button" onClick={() => onSend(row)} disabled={working || saving || !entries.length}
-          className="btn-primary w-full py-3 mt-4">
+          className={`${['sent', 'partial'].includes(row.status) ? 'btn-ghost' : 'btn-primary'} w-full py-3 mt-4`}>
           {row.status === 'sending' || row.status === 'pending' ? 'Mengirim…'
             : row.status === 'resolve' || row.status === 'resolving' ? 'Menunggu bot mencari akun…'
               : row.status === 'sent' || row.status === 'partial' ? `🔁 Kirim lagi ke ${CHANNEL}` : `🏆 Kirim ke ${CHANNEL}`}

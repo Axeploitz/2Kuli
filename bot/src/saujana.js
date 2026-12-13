@@ -377,6 +377,59 @@ async function doSend(row) {
   console.log(`🏆 Top Spender Saujana terkirim: ${okCount}/${steps.length} pesan (${status})`)
 }
 
+/**
+ * Perbarui pesan yang sudah terkirim (tombol "Perbarui pesan di Discord" di website):
+ * isi pesan disusun ulang dari data terbaru lalu di-edit lewat message_id di results.
+ * Pesan yang isinya sudah sama tidak disentuh. Edit tidak mem-ping siapa pun.
+ */
+async function doEdit(row) {
+  const ch = await client.channels.fetch(SAUJANA_CHANNEL_ID)
+  const entries = Object.fromEntries((row.entries || []).map((e) => [e.rank, e]))
+  const majestyParts = majestyMessages(row)
+  const contentFor = (rank) => {
+    if (rank === -1) return headerMessage(row)
+    if (rank === 0) return CLOSING
+    if (rank === 100) return MAJESTY
+    if (rank >= 200) return majestyParts[rank - 200] ?? null
+    return entries[rank] ? entryMessage(entries[rank]) : null
+  }
+  const results = [...(row.results || [])]
+  const log = []
+  for (const r of results.filter((x) => x.ok && x.message_id)) {
+    const content = contentFor(r.rank)
+    if (content == null) continue
+    try {
+      const msg = await ch.messages.fetch(r.message_id)
+      if (msg.content === content) continue
+      await msg.edit({ content, allowedMentions: { parse: [] } })
+      log.push({ rank: r.rank, ok: true })
+    } catch (err) {
+      log.push({ rank: r.rank, ok: false, error: err.code === 10008 ? 'Pesan sudah dihapus di Discord' : err.message })
+    }
+  }
+  // Daftar Majesty Member jadi lebih panjang → sisa pesannya dikirim di bawah
+  for (let i = 0; i < majestyParts.length; i++) {
+    if (results.some((x) => x.rank === 200 + i && x.ok)) continue
+    try {
+      const msg = await ch.send({ content: majestyParts[i], allowedMentions: { parse: [] } })
+      results.push({ rank: 200 + i, ok: true, message_id: msg.id, url: msg.url })
+      log.push({ rank: 200 + i, ok: true, sent: true })
+    } catch (err) {
+      log.push({ rank: 200 + i, ok: false, error: err.message })
+    }
+  }
+  const failed = log.filter((x) => !x.ok)
+  await updateSaujana(row.id, {
+    results,
+    source: { ...(row.source || {}), edited_at: new Date().toISOString(), edit_log: log },
+    error: failed.length ? `Sebagian pesan gagal diperbarui: ${failed.map((x) => x.error).join('; ')}` : null,
+  })
+  console.log(`✏️ Top Spender Saujana: ${log.filter((x) => x.ok).length} pesan diperbarui${failed.length ? `, ${failed.length} gagal` : ''}`)
+}
+
+const wantsEdit = (row) => ['sent', 'partial'].includes(row.status) && row.source?.edit_request
+  && (!row.source.edited_at || row.source.edit_request > row.source.edited_at)
+
 async function handle(row) {
   if (busy.has(row.id)) return
   busy.add(row.id)
@@ -387,10 +440,13 @@ async function handle(row) {
     } else if (row.status === 'pending') {
       const claimed = await claimSaujana(row.id, 'pending', 'sending')
       if (claimed) await doSend(claimed)
+    } else if (wantsEdit(row)) {
+      await doEdit(row)
     }
   } catch (err) {
     console.error('Top Spender Saujana gagal:', err.message)
     if (row.status === 'resolve') await updateSaujana(row.id, { status: 'draft', error: `Gagal mencari data akun: ${err.message}` }, 'resolving').catch(() => {})
+    else if (wantsEdit(row)) await updateSaujana(row.id, { source: { ...row.source, edited_at: new Date().toISOString() }, error: `Gagal memperbarui pesan: ${err.message}` }).catch(() => {})
     else await updateSaujana(row.id, { status: 'failed', error: err.message }, 'sending').catch(() => {})
   } finally {
     busy.delete(row.id)

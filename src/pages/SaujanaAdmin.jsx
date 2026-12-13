@@ -77,15 +77,6 @@ export default function SaujanaAdmin() {
       .catch((e) => { setOwner(false); setLoading(false); setError(e.message) })
   }, [load])
 
-  // Draft mengikuti Majesty Member terbaru (TOP 5 = spender baru, member pindah ke daftar paling bawah)
-  useEffect(() => {
-    if (!active || majestyError || !['draft', 'failed'].includes(active.status)) return
-    const patch = syncPatch(active, majesty)
-    if (!patch) return
-    setHistory((h) => h.map((r) => (r.id === active.id ? { ...r, ...patch } : r)))
-    updateLeaderboard(active.id, patch).catch((e) => setError(e.message))
-  }, [active, majesty, majestyError])
-
   // Realtime: hasil cari akun & status kirim dari bot langsung muncul
   useEffect(() => {
     if (!owner) return
@@ -111,6 +102,15 @@ export default function SaujanaAdmin() {
   const rangeError = csv && (!range.from || !range.to) ? 'Isi tanggal mulai & sampai.' : range.from > range.to ? 'Tanggal mulai harus sebelum tanggal sampai.' : ''
   const analysis = useMemo(() => (csv && !rangeError ? rankSales(csv, range.from, range.to, majesty) : null), [csv, range, rangeError, majesty])
   const setAnalysis = (v) => { if (!v) setCsv(null) }
+
+  // Draft mengikuti Majesty Member terbaru (TOP 5 = spender baru, member pindah ke daftar paling bawah)
+  useEffect(() => {
+    if (!active || majestyError || !['draft', 'failed'].includes(active.status)) return
+    const patch = syncPatch(active, majesty)
+    if (!patch) return
+    setHistory((h) => h.map((r) => (r.id === active.id ? { ...r, ...patch } : r)))
+    updateLeaderboard(active.id, patch).catch((e) => setError(e.message))
+  }, [active, majesty, majestyError])
 
   // ---- Upload CSV ----
   async function readFiles(list) {

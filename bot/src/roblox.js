@@ -121,21 +121,37 @@ async function eligibilityByJoinDate(userId) {
 
 export const profileUrl = (id) => `https://www.roblox.com/users/${id}/profile`
 
-/** Data profil untuk kartu Top Spender: nama, foto avatar (badan & kepala), jumlah teman/follower. */
+/** Data profil untuk kartu Top Spender: nama, foto avatar (badan & kepala), background profil, jumlah teman/follower. */
 export async function profileCardData(userId) {
-  const u = await findUserById(userId)
-  const thumb = async (kind, size) => {
+  const thumb = async (url) => {
     try {
-      const d = await get(`https://thumbnails.roblox.com/v1/users/${kind}?userIds=${userId}&size=${size}&format=Png&isCircular=false`)
-      const t = d.data?.[0]
+      const t = (await get(url)).data?.[0]
       return t?.state === 'Completed' ? t.imageUrl : null
     } catch { return null }
   }
   const count = async (path) => {
     try { return (await get(`https://friends.roblox.com/v1/users/${userId}/${path}/count`)).count ?? null } catch { return null }
   }
-  const [avatar, headshotUrl, friends, followers, following] = await Promise.all([
-    thumb('avatar', '720x720'), thumb('avatar-headshot', '420x420'), count('friends'), count('followers'), count('followings'),
+  // Halaman profil Roblox: nama, jumlah teman, dan background profil (asset AvatarBackground) yang dipasang pemain
+  let header = null, backgroundId = null
+  try {
+    const d = await get('https://apis.roblox.com/profile-platform-api/v1/profiles/get', {
+      method: 'POST',
+      body: JSON.stringify({ profileId: String(userId), profileType: 'User', components: [{ component: 'UserProfileHeader' }, { component: 'ProfileBackground' }] }),
+    })
+    header = d.components?.UserProfileHeader || null
+    backgroundId = d.components?.ProfileBackground?.assetId || null
+  } catch { /* pakai API biasa */ }
+
+  const [u, avatar, headshotUrl, background] = await Promise.all([
+    header?.names ? { id: Number(userId), name: header.names.username, displayName: header.names.displayName } : findUserById(userId),
+    thumb(`https://thumbnails.roblox.com/v1/users/avatar?userIds=${userId}&size=720x720&format=Png&isCircular=false`),
+    thumb(`https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=420x420&format=Png&isCircular=false`),
+    backgroundId ? thumb(`https://thumbnails.roblox.com/v1/assets?assetIds=${backgroundId}&size=768x432&format=Png`) : null,
   ])
-  return { ...u, avatar, headshot: headshotUrl, friends, followers, following }
+  const c = header?.counts
+  const [friends, followers, following] = c
+    ? [c.friendsCount, c.followersCount, c.followingsCount]
+    : await Promise.all([count('friends'), count('followers'), count('followings')])
+  return { ...u, avatar, headshot: headshotUrl, background, friends: friends ?? null, followers: followers ?? null, following: following ?? null }
 }

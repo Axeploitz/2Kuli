@@ -63,60 +63,45 @@ function pill(ctx, x, y, text, { bg = '#25262b', fg = '#e6e7ea', font = '26px In
   return w
 }
 
-const RANK_THEME = {
-  1: ['#3b1d6e', '#7b3fe4', '#f2b84b'],
-  2: ['#1d2f6e', '#3f7be4', '#c9d3e6'],
-  3: ['#5a2a14', '#d26a2c', '#e8a374'],
-  4: ['#14465a', '#2cb0d2', '#9be3f2'],
-  5: ['#5a1440', '#d22c8a', '#f29bd0'],
-}
+const CARD_STYLE = 2 // naikkan kalau desain kartu berubah → kartu lama dibuat ulang
 
 export async function renderCard(entry, period) {
   const W = 1600, H = 700
   const p = await profileCardData(entry.roblox_id)
-  const [avatar, head] = await Promise.all([img(p.avatar), img(p.headshot)])
-  const [c1, c2, accent] = RANK_THEME[entry.rank] || RANK_THEME[5]
+  const [avatar, head, bg] = await Promise.all([img(p.avatar), img(p.headshot), img(p.background)])
   const canvas = createCanvas(W, H)
   const ctx = canvas.getContext('2d')
 
   ctx.fillStyle = '#121316'
   ctx.fillRect(0, 0, W, H)
 
-  // Banner
+  // Banner = background profil Roblox milik pemain (kalau tidak pasang, panel polos seperti di Roblox)
   const B = { x: 16, y: 14, w: W - 32, h: 436 }
   ctx.save()
   roundRect(ctx, B.x, B.y, B.w, B.h, 18)
   ctx.clip()
-  const g = ctx.createLinearGradient(B.x, B.y, B.x + B.w, B.y + B.h)
-  g.addColorStop(0, c1)
-  g.addColorStop(0.55, c2)
-  g.addColorStop(1, c1)
-  ctx.fillStyle = g
+  ctx.fillStyle = '#232527'
   ctx.fillRect(B.x, B.y, B.w, B.h)
-  const glow = ctx.createRadialGradient(W / 2, B.y + B.h * 0.65, 20, W / 2, B.y + B.h * 0.65, 520)
-  glow.addColorStop(0, 'rgba(255,255,255,0.38)')
-  glow.addColorStop(1, 'rgba(255,255,255,0)')
-  ctx.fillStyle = glow
-  ctx.fillRect(B.x, B.y, B.w, B.h)
-  // Teks besar samar di belakang avatar
-  ctx.font = '170px InterB'
-  ctx.textAlign = 'center'
-  ctx.textBaseline = 'middle'
-  ctx.fillStyle = 'rgba(255,255,255,0.10)'
-  ctx.fillText('SAUJANA', W / 2, B.y + B.h / 2)
-  ctx.textAlign = 'left'
+  if (bg) {
+    // Isi penuh lebar banner, potong atas-bawah di tengah (seperti tampilan profil Roblox)
+    const scale = Math.max(B.w / bg.width, B.h / bg.height)
+    const w = bg.width * scale, h = bg.height * scale
+    ctx.drawImage(bg, B.x + (B.w - w) / 2, B.y + (B.h - h) / 2, w, h)
+  }
   if (avatar) {
     const s = 470
-    ctx.drawImage(avatar, W / 2 - s / 2, B.y + B.h - s + 40, s, s)
+    ctx.drawImage(avatar, W / 2 - s / 2, B.y + B.h - s + 30, s, s)
   }
   ctx.restore()
-  // Label peringkat di banner
-  pill(ctx, B.x + 28, B.y + 26, `TOP ${entry.rank}`, { bg: 'rgba(0,0,0,0.45)', fg: accent, font: '30px InterB', h: 56, padX: 26 })
-  ctx.font = '26px InterSB'
-  ctx.textAlign = 'right'
-  ctx.textBaseline = 'top'
-  ctx.fillStyle = 'rgba(255,255,255,0.85)'
-  ctx.fillText('Top Spender Saujana', B.x + B.w - 30, B.y + 30)
+  // Tombol "3D" di pojok kanan atas, seperti di Roblox
+  roundRect(ctx, B.x + B.w - 92, B.y + 22, 70, 62, 12)
+  ctx.fillStyle = 'rgba(30,31,35,0.55)'
+  ctx.fill()
+  ctx.fillStyle = '#ffffff'
+  ctx.font = '28px InterSB'
+  ctx.textAlign = 'center'
+  ctx.textBaseline = 'middle'
+  ctx.fillText('3D', B.x + B.w - 57, B.y + 54)
   ctx.textAlign = 'left'
 
   // Foto kepala (lingkaran)
@@ -137,8 +122,8 @@ export async function renderCard(entry, period) {
     ctx.drawImage(head, cx - r, cy - r, r * 2, r * 2)
     ctx.restore()
   }
-  ctx.lineWidth = 5
-  ctx.strokeStyle = accent
+  ctx.lineWidth = 6
+  ctx.strokeStyle = '#393b3d'
   ctx.beginPath()
   ctx.arc(cx, cy, r + 2, 0, Math.PI * 2)
   ctx.stroke()
@@ -243,12 +228,13 @@ async function doResolve(row) {
   const entries = []
   for (const e of row.entries || []) {
     const next = { ...e }
-    // Kartu yang sudah ada tidak dibuat ulang (peringkat, total & periode tidak berubah)
-    if (!e.card) try {
+    // Kartu yang sudah ada tidak dibuat ulang (peringkat, total & periode tidak berubah), kecuali desainnya versi lama
+    if (!e.card || e.card_style !== CARD_STYLE) try {
       const { buffer, profile } = await renderCard(e, row.period)
       Object.assign(next, { name: profile.name, display_name: profile.displayName, headshot: profile.headshot })
       next.card = await uploadSaujanaCard(`saujana/${row.id}/${e.rank}-${e.roblox_id}.png`, buffer)
       next.card_v = Date.now()
+      next.card_style = CARD_STYLE
       delete next.card_error
     } catch (err) {
       next.card_error = err.message
@@ -284,7 +270,7 @@ async function doSend(row) {
   for (const e of entries) {
     try {
       let card
-      try { card = e.card ? await downloadSaujanaCard(e.card) : null } catch { card = null }
+      try { card = e.card && e.card_style === CARD_STYLE ? await downloadSaujanaCard(e.card) : null } catch { card = null }
       if (!card) card = (await renderCard(e, row.period)).buffer
       const msg = await ch.send({
         content: entryMessage(e),

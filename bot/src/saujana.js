@@ -50,17 +50,16 @@ export const headerMessage = (row) => `@everyone\n# 🔊 TOP SPENDER PERIODE ${p
  * Dipecah jadi beberapa pesan kalau lebih dari 2000 karakter.
  */
 export function majestyMessages(row) {
-  const list = [...(row.majesty || [])].sort((a, b) => (b.total || 0) - (a.total || 0))
+  const list = [...(row.majesty || [])].sort((a, b) => (b.total || 0) - (a.total || 0) || (b.since_total || 0) - (a.since_total || 0))
   if (!list.length) return []
-  const head = [
-    '====================',
-    '',
-    '# 👑 MAJESTY MEMBER',
-    `-# Top Spender periode sebelumnya · spending periode ${periodHeading(row)}`,
-  ]
+  const period = periodHeading(row)
+  const head = ['====================', '', '# 👑 MAJESTY MEMBER']
+  // Spending periode terbaru; kalau periode ini tidak spend, spending saat masuk TOP 5 (periode "since")
   const lines = list.map((m) => {
     const tag = m.discord_id ? `<@${m.discord_id}>` : `@${m.name || m.roblox_id}`
-    return m.total > 0 ? `- ${tag} · **${fmt(m.total)} Robux**` : `- ${tag}`
+    if (m.total > 0) return `- ${tag} · **${fmt(m.total)} Robux** · ${period}`
+    if (m.since_total > 0) return `- ${tag} · **${fmt(m.since_total)} Robux** · ${m.since || '-'}`
+    return `- ${tag}${m.since ? ` · ${m.since}` : ''}`
   })
   const out = []
   let cur = head.join('\n')

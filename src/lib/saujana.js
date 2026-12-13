@@ -120,7 +120,7 @@ export function rankSales(data, fromDate, toDate, members = []) {
     const b = byBuyer.get(String(m.roblox_id))
     return {
       roblox_id: String(m.roblox_id), name: m.name || null, display_name: m.display_name || null, discord_id: m.discord_id || null,
-      since: m.since || '', total: b ? Math.round(b.total) : 0, purchases: b?.purchases || 0,
+      since: m.since || '', since_total: Number(m.total) || 0, total: b ? Math.round(b.total) : 0, purchases: b?.purchases || 0,
       overall_rank: b ? all.indexOf(b) + 1 : null,
     }
   }).sort((a, b) => b.total - a.total)
@@ -158,11 +158,11 @@ export function syncPatch(row, members) {
     const t = totals[String(m.roblox_id)]
     return {
       roblox_id: String(m.roblox_id), name: m.name || null, display_name: m.display_name || null, discord_id: m.discord_id || null,
-      since: m.since || '', total: t?.[0] || 0, purchases: t?.[1] || 0,
+      since: m.since || '', since_total: Number(m.total) || 0, total: t?.[0] || 0, purchases: t?.[1] || 0,
     }
-  }).sort((a, b) => b.total - a.total)
+  }).sort((a, b) => b.total - a.total || b.since_total - a.since_total)
   const key = (es) => es.map((e) => [String(e.roblox_id), e.rank, e.total])
-  const mkey = (ms) => ms.map((m) => [m.roblox_id, m.name, m.discord_id, m.since, m.total])
+  const mkey = (ms) => ms.map((m) => [m.roblox_id, m.name, m.discord_id, m.since, m.since_total, m.total])
   if (sameJson(key(entries), key(row.entries || [])) && sameJson(mkey(majesty), mkey(row.majesty || []))) return null
   return { entries, majesty, status: 'resolve', error: null }
 }
@@ -249,17 +249,16 @@ export const headerMessage = (row) => `@everyone\n# 🔊 TOP SPENDER PERIODE ${p
  * Dipecah jadi beberapa pesan kalau lebih dari 2000 karakter.
  */
 export function majestyMessages(row) {
-  const list = [...(row.majesty || [])].sort((a, b) => (b.total || 0) - (a.total || 0))
+  const list = [...(row.majesty || [])].sort((a, b) => (b.total || 0) - (a.total || 0) || (b.since_total || 0) - (a.since_total || 0))
   if (!list.length) return []
-  const head = [
-    '====================',
-    '',
-    '# 👑 MAJESTY MEMBER',
-    `-# Top Spender periode sebelumnya · spending periode ${periodHeading(row)}`,
-  ]
+  const period = periodHeading(row)
+  const head = ['====================', '', '# 👑 MAJESTY MEMBER']
+  // Spending periode terbaru; kalau periode ini tidak spend, spending saat masuk TOP 5 (periode "since")
   const lines = list.map((m) => {
     const tag = m.discord_id ? `<@${m.discord_id}>` : `@${m.name || m.roblox_id}`
-    return m.total > 0 ? `- ${tag} · **${fmtRobux(m.total)} Robux**` : `- ${tag}`
+    if (m.total > 0) return `- ${tag} · **${fmtRobux(m.total)} Robux** · ${period}`
+    if (m.since_total > 0) return `- ${tag} · **${fmtRobux(m.since_total)} Robux** · ${m.since || '-'}`
+    return `- ${tag}${m.since ? ` · ${m.since}` : ''}`
   })
   const out = []
   let cur = head.join('\n')

@@ -130,7 +130,41 @@ export function rankSales(data, fromDate, toDate, members = []) {
     buyers: all.length, purchases: all.reduce((s, b) => s + b.purchases, 0),
     period: periodLabel(`${fromDate}T00:00:00Z`, `${toDate}T00:00:00Z`),
     top: ranking.slice(0, 10).map((b, i) => ({ rank: i + 1, ...b, total: Math.round(b.total) })),
+    // Total semua pembeli di periode ini: disimpan supaya draft bisa dihitung ulang kalau Majesty Member berubah
+    totals: Object.fromEntries(all.map((b) => [b.roblox_id, [Math.round(b.total), b.purchases]])),
   }
+}
+
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b)
+
+/**
+ * Draft leaderboard mengikuti daftar Majesty Member terbaru: TOP 5 = spender baru (bukan member),
+ * daftar member + spending periodenya. Return patch untuk disimpan, atau null kalau sudah sesuai.
+ */
+export function syncPatch(row, members) {
+  const totals = row.source?.totals
+  if (!totals) return null
+  const list = members.filter((m) => m.leaderboard_id !== row.id)
+  const ids = new Set(list.map((m) => String(m.roblox_id)))
+  const top = Object.entries(totals)
+    .filter(([id]) => !ids.has(id))
+    .sort((a, b) => b[1][0] - a[1][0] || b[1][1] - a[1][1])
+    .slice(0, TOP_N)
+  const entries = top.map(([id, [total, purchases]], i) => {
+    const old = (row.entries || []).find((e) => String(e.roblox_id) === id) || {}
+    return { ...old, rank: i + 1, roblox_id: id, total, purchases }
+  })
+  const majesty = list.map((m) => {
+    const t = totals[String(m.roblox_id)]
+    return {
+      roblox_id: String(m.roblox_id), name: m.name || null, display_name: m.display_name || null, discord_id: m.discord_id || null,
+      since: m.since || '', total: t?.[0] || 0, purchases: t?.[1] || 0,
+    }
+  }).sort((a, b) => b.total - a.total)
+  const key = (es) => es.map((e) => [String(e.roblox_id), e.rank, e.total])
+  const mkey = (ms) => ms.map((m) => [m.roblox_id, m.name, m.discord_id, m.since, m.total])
+  if (sameJson(key(entries), key(row.entries || [])) && sameJson(mkey(majesty), mkey(row.majesty || []))) return null
+  return { entries, majesty, status: 'resolve', error: null }
 }
 
 export async function listLeaderboards(limit = 20) {

@@ -4,7 +4,7 @@ import { useNoIndex } from '../lib/useNoIndex'
 import { supabase } from '../lib/supabase'
 import { checkOwner, ownerDirectory } from '../lib/transactions'
 import {
-  CLOSING, MAJESTY, TOP_N, addMajesty, findRobloxUser, headerMessage, listMajesty, majestyMessages, removeMajesty, updateMajesty, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
+  CLOSING, MAJESTY, TOP_N, addMajesty, findRobloxUser, headerMessage, listMajesty, majestyMessages, removeMajesty, syncPatch, updateMajesty, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
 } from '../lib/saujana'
 import DashboardHeader from '../components/DashboardHeader'
 import DiscordChannelPreview from '../components/DiscordChannelPreview'
@@ -77,6 +77,15 @@ export default function SaujanaAdmin() {
       .catch((e) => { setOwner(false); setLoading(false); setError(e.message) })
   }, [load])
 
+  // Draft mengikuti Majesty Member terbaru (TOP 5 = spender baru, member pindah ke daftar paling bawah)
+  useEffect(() => {
+    if (!active || majestyError || !['draft', 'failed'].includes(active.status)) return
+    const patch = syncPatch(active, majesty)
+    if (!patch) return
+    setHistory((h) => h.map((r) => (r.id === active.id ? { ...r, ...patch } : r)))
+    updateLeaderboard(active.id, patch).catch((e) => setError(e.message))
+  }, [active, majesty, majestyError])
+
   // Realtime: hasil cari akun & status kirim dari bot langsung muncul
   useEffect(() => {
     if (!owner) return
@@ -127,7 +136,7 @@ export default function SaujanaAdmin() {
     try {
       const row = await createLeaderboard({
         period: analysis.period,
-        source: { files: analysis.files, rows: analysis.rows, purchases: analysis.purchases, buyers: analysis.buyers, robux: analysis.robux, date_from: analysis.fromDate, date_to: analysis.toDate, by_type: analysis.byType },
+        source: { files: analysis.files, rows: analysis.rows, purchases: analysis.purchases, buyers: analysis.buyers, robux: analysis.robux, date_from: analysis.fromDate, date_to: analysis.toDate, by_type: analysis.byType, totals: analysis.totals },
         entries: analysis.top.slice(0, TOP_N).map(({ rank, roblox_id, total, purchases }) => ({ rank, roblox_id, total, purchases })),
         majesty: analysis.majesty,
         status: 'resolve',
@@ -191,6 +200,8 @@ export default function SaujanaAdmin() {
       setError(e.message)
     }
   }
+
+  const majestyMenu = <MajestyManager members={majesty} error={majestyError} onChanged={() => load(true)} onError={setError} onNotice={setNotice} />
 
   const header = <DashboardHeader name={myName} email={session?.user?.email} onSignOut={signOut} showTabs={owner !== false} />
 
@@ -320,10 +331,10 @@ export default function SaujanaAdmin() {
         </section>
 
         {/* Leaderboard aktif */}
-        {active && <Editor row={active} urls={urls} saving={saving} onEntry={setEntry} onSearch={searchDiscord} onSend={send} />}
-
-        {/* Majesty Member */}
-        <MajestyManager members={majesty} error={majestyError} onChanged={() => load(true)} onError={setError} onNotice={setNotice} />
+        {/* Leaderboard aktif; menu Majesty Member ada di atas preview Discord */}
+        {active
+          ? <Editor row={active} urls={urls} saving={saving} onEntry={setEntry} onSearch={searchDiscord} onSend={send} majestyMenu={majestyMenu} />
+          : <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Majesty Member">{majestyMenu}</section>}
 
         {/* Riwayat */}
         <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Riwayat leaderboard">
@@ -375,7 +386,7 @@ function Stat({ label, value }) {
   )
 }
 
-function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
+function Editor({ row, urls, saving, onEntry, onSearch, onSend, majestyMenu }) {
   const st = STATUS[row.status] || STATUS.draft
   const working = WORKING.includes(row.status)
   const entries = [...(row.entries || [])].sort((a, b) => a.rank - b.rank)
@@ -399,6 +410,8 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
             onChange={(patch, refresh) => onEntry(row, e.rank, patch, refresh)} onSearch={(q) => onSearch(row, e.rank, q)} />
         ))}
       </ul>
+
+      {majestyMenu}
 
       <div className="px-4 sm:px-5 py-4 border-t border-line">
         <h3 className="font-display font-bold tracking-tight mb-1">👁️ Preview di Discord</h3>
@@ -547,10 +560,10 @@ function MajestyManager({ members, error, onChanged, onError, onNotice }) {
   }
 
   return (
-    <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Majesty Member">
+    <div aria-label="Majesty Member" className="border-t border-line first:border-t-0">
       <div className="px-4 sm:px-5 py-4 border-b border-line">
         <div className="flex items-center justify-between gap-3">
-          <h2 className="font-display font-bold text-lg tracking-tight">👑 Majesty Member</h2>
+          <h3 className="font-display font-bold text-lg tracking-tight">👑 Majesty Member</h3>
           <span className="text-[13px] text-muted tabular-nums">{members.length} akun</span>
         </div>
         <p className="text-[12px] text-muted mt-1 max-w-[75ch]">
@@ -591,6 +604,6 @@ function MajestyManager({ members, error, onChanged, onError, onNotice }) {
           </div>
         </>
       )}
-    </section>
+    </div>
   )
 }

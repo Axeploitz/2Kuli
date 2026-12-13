@@ -282,12 +282,13 @@ async function doResolve(row) {
   for (const e of row.entries || []) {
     const next = { ...e }
     // Kartu yang sudah ada tidak dibuat ulang (peringkat, total & periode tidak berubah), kecuali desainnya versi lama
-    if (!e.card || e.card_style !== CARD_STYLE) try {
+    if (!e.card || e.card_style !== CARD_STYLE || e.card_rank !== e.rank) try {
       const { buffer, profile } = await renderCard(e, row.period)
       Object.assign(next, { name: profile.name, display_name: profile.displayName, headshot: profile.headshot })
       next.card = await uploadSaujanaCard(`saujana/${row.id}/${e.rank}-${e.roblox_id}.png`, buffer)
       next.card_v = Date.now()
       next.card_style = CARD_STYLE
+      next.card_rank = e.rank
       delete next.card_error
     } catch (err) {
       next.card_error = err.message
@@ -336,7 +337,7 @@ async function doSend(row) {
       rank: e.rank,
       send: async () => {
         let card
-        try { card = e.card && e.card_style === CARD_STYLE ? await downloadSaujanaCard(e.card) : null } catch { card = null }
+        try { card = e.card && e.card_style === CARD_STYLE && e.card_rank === e.rank ? await downloadSaujanaCard(e.card) : null } catch { card = null }
         if (!card) card = (await renderCard(e, row.period)).buffer
         return {
           content: entryMessage(e),

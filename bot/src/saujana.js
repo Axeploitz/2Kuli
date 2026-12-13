@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url'
 import { GlobalFonts, createCanvas, loadImage } from '@napi-rs/canvas'
 import { profileCardData } from './roblox.js'
 import {
-  claimSaujana, discordIdsForRoblox, downloadSaujanaCard, listWaitingSaujana, updateSaujana, uploadSaujanaCard, watchSaujana,
+  addMajestyMembers, claimSaujana, discordIdsForRoblox, downloadSaujanaCard, listWaitingSaujana, updateSaujana, uploadSaujanaCard, watchSaujana,
 } from './dashboard.js'
 
 export const SAUJANA_CHANNEL_ID = process.env.SAUJANA_CHANNEL_ID || '1570303482831970325' // #top-spender-saujana
@@ -44,6 +44,32 @@ export function periodHeading(row) {
   return ya === yb ? `${MON[ma - 1]} - ${MON[mb - 1]} ${yb}` : `${MON[ma - 1]} ${ya} - ${MON[mb - 1]} ${yb}`
 }
 export const headerMessage = (row) => `@everyone\n# 🔊 TOP SPENDER PERIODE ${periodHeading(row)}`
+
+/**
+ * Daftar MAJESTY MEMBER (paling bawah): yang pernah masuk TOP 5, dengan spending periode ini kalau ada.
+ * Dipecah jadi beberapa pesan kalau lebih dari 2000 karakter.
+ */
+export function majestyMessages(row) {
+  const list = [...(row.majesty || [])].sort((a, b) => (b.total || 0) - (a.total || 0))
+  if (!list.length) return []
+  const head = [
+    '====================',
+    '',
+    '# 👑 MAJESTY MEMBER',
+    `-# Top Spender periode sebelumnya · spending periode ${periodHeading(row)}`,
+  ]
+  const lines = list.map((m) => {
+    const tag = m.discord_id ? `<@${m.discord_id}>` : `@${m.name || m.roblox_id}`
+    return m.total > 0 ? `- ${tag} · **${fmt(m.total)} Robux**` : `- ${tag}`
+  })
+  const out = []
+  let cur = head.join('\n')
+  for (const l of lines) {
+    if ((cur + '\n' + l).length > 1990) { out.push(cur); cur = l } else cur += '\n' + l
+  }
+  out.push(cur)
+  return out
+}
 
 const fmt = (n) => Number(n || 0).toLocaleString('de-DE') // 16755 → 16.755
 const tagOf = (e) => (e.discord_id ? `<@${e.discord_id}>` : `@${e.name || e.roblox_id}`)
@@ -285,7 +311,15 @@ async function doResolve(row) {
     : { name: client.user.displayName, color: null, avatar: client.user.displayAvatarURL({ size: 128 }) }
   const channel = await client.channels.fetch(SAUJANA_CHANNEL_ID).catch(() => null)
   const ticket = await client.channels.fetch(TICKET_CHANNEL_ID).catch(() => null)
-  const source = { ...(row.source || {}), bot, channel_name: channel?.name || 'top-spender-saujana', channels: { [TICKET_CHANNEL_ID]: ticket?.name || 'open-ticket' } }
+  // Nama yang tampil untuk mention Majesty Member (preview website)
+  const mentions = {}
+  for (const m of row.majesty || []) {
+    if (!m.discord_id) continue
+    const mem = await guild.members.fetch(m.discord_id).catch(() => null)
+    const u = mem ? null : await client.users.fetch(m.discord_id).catch(() => null)
+    mentions[m.discord_id] = mem ? mem.displayName : u ? (u.globalName || u.username) : null
+  }
+  const source = { ...(row.source || {}), bot, channel_name: channel?.name || 'top-spender-saujana', channels: { [TICKET_CHANNEL_ID]: ticket?.name || 'open-ticket' }, mentions }
   await updateSaujana(row.id, { entries, source, status: 'draft', error: null }, 'resolving')
   console.log(`🏆 Top Spender Saujana siap dicek di website (${entries.length} akun)`)
 }
@@ -313,6 +347,8 @@ async function doSend(row) {
     })),
     { rank: 0, send: () => ({ content: CLOSING, allowedMentions: { parse: [] } }) },
     { rank: 100, send: () => ({ content: MAJESTY, allowedMentions: { parse: [] } }) },
+    // Daftar Majesty Member: mention tampil tapi tidak mem-ping
+    ...majestyMessages(row).map((content, i) => ({ rank: 200 + i, send: () => ({ content, allowedMentions: { parse: [] } }) })),
   ]
   let failed = false
   for (const step of steps) {
@@ -327,6 +363,12 @@ async function doSend(row) {
   }
   const okCount = results.filter((r) => r.ok).length
   const status = !failed ? 'sent' : okCount ? 'partial' : 'failed'
+  // TOP 5 yang sudah diumumkan → Majesty Member (periode berikutnya tidak diumumkan lagi)
+  const announced = entries.filter((e) => results.some((r) => r.rank === e.rank && r.ok))
+  await addMajestyMembers(announced.map((e) => ({
+    roblox_id: String(e.roblox_id), name: e.name || null, display_name: e.display_name || null, discord_id: e.discord_id || null,
+    since: periodHeading(row), rank: e.rank, total: e.total, leaderboard_id: row.id,
+  }))).catch((err) => console.error('Gagal menyimpan Majesty Member:', err.message))
   await updateSaujana(row.id, {
     status, results, sent_at: new Date().toISOString(),
     error: failed ? results.find((r) => !r.ok)?.error || 'Gagal mengirim' : null,

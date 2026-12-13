@@ -4,7 +4,7 @@ import { useNoIndex } from '../lib/useNoIndex'
 import { supabase } from '../lib/supabase'
 import { checkOwner, ownerDirectory } from '../lib/transactions'
 import {
-  CLOSING, MAJESTY, TOP_N, headerMessage, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
+  CLOSING, MAJESTY, TOP_N, addMajesty, findRobloxUser, headerMessage, listMajesty, majestyMessages, removeMajesty, updateMajesty, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
 } from '../lib/saujana'
 import DashboardHeader from '../components/DashboardHeader'
 import DiscordChannelPreview from '../components/DiscordChannelPreview'
@@ -26,12 +26,12 @@ const WORKING = ['resolve', 'resolving', 'pending', 'sending']
 
 const memberLabel = (c) => c.global_name && c.global_name !== c.username ? `${c.global_name} (${c.username})` : c.username
 /** Nama yang tampil di mention Discord: nickname server → display name → username */
-const mentionName = (entries) => (id) => {
-  for (const e of entries) {
+const mentionName = (row) => (id) => {
+  for (const e of row.entries || []) {
     const c = (e.candidates || []).find((x) => x.id === id)
     if (c && !c.missing) return c.nick || c.global_name || c.username
   }
-  return null
+  return row.source?.mentions?.[id] || null
 }
 
 export default function SaujanaAdmin() {
@@ -50,13 +50,18 @@ export default function SaujanaAdmin() {
   const [saving, setSaving] = useState(false)
   const [dragOver, setDragOver] = useState(false)
   const [activeId, setActiveId] = useState(null)
+  const [majesty, setMajesty] = useState([]) // Majesty Member (pernah masuk TOP 5)
+  const [majestyError, setMajestyError] = useState('')
   const fileRef = useRef(null)
 
   const load = useCallback(async (silent = false) => {
     if (!silent) setLoading(true)
     try {
-      const [h, dir] = await Promise.all([listLeaderboards(), ownerDirectory().catch(() => [])])
+      const [h, dir, maj] = await Promise.all([
+        listLeaderboards(), ownerDirectory().catch(() => []), listMajesty().catch((e) => ({ error: e.message })),
+      ])
       setHistory(h)
+      if (Array.isArray(maj)) { setMajesty(maj); setMajestyError('') } else setMajestyError(maj.error)
       setDirectory(dir)
       setUrls(await cardUrls(h.flatMap((r) => (r.entries || []).map((e) => e.card))))
       setError('')
@@ -95,7 +100,7 @@ export default function SaujanaAdmin() {
   const nameOfId = (id) => directory.find((d) => d.id === id)?.name || '–'
   const active = history.find((r) => r.id === activeId) || history[0] || null
   const rangeError = csv && (!range.from || !range.to) ? 'Isi tanggal mulai & sampai.' : range.from > range.to ? 'Tanggal mulai harus sebelum tanggal sampai.' : ''
-  const analysis = useMemo(() => (csv && !rangeError ? rankSales(csv, range.from, range.to) : null), [csv, range, rangeError])
+  const analysis = useMemo(() => (csv && !rangeError ? rankSales(csv, range.from, range.to, majesty) : null), [csv, range, rangeError, majesty])
   const setAnalysis = (v) => { if (!v) setCsv(null) }
 
   // ---- Upload CSV ----
@@ -117,12 +122,14 @@ export default function SaujanaAdmin() {
 
   async function startLeaderboard() {
     if (!analysis?.top.length) return setError('Tidak ada pembelian Saujana di rentang tanggal ini.')
+    if (majestyError) return setError(majestyError)
     setSaving(true)
     try {
       const row = await createLeaderboard({
         period: analysis.period,
         source: { files: analysis.files, rows: analysis.rows, purchases: analysis.purchases, buyers: analysis.buyers, robux: analysis.robux, date_from: analysis.fromDate, date_to: analysis.toDate, by_type: analysis.byType },
         entries: analysis.top.slice(0, TOP_N).map(({ rank, roblox_id, total, purchases }) => ({ rank, roblox_id, total, purchases })),
+        majesty: analysis.majesty,
         status: 'resolve',
       })
       setAnalysis(null)
@@ -159,7 +166,7 @@ export default function SaujanaAdmin() {
     const untagged = row.entries.filter((e) => !e.discord_id).map((e) => `TOP ${e.rank}`)
     const again = row.status === 'sent' || row.status === 'partial'
     const msg = [
-      again ? `Leaderboard ini sudah pernah dikirim. Kirim LAGI ke ${CHANNEL} (dengan tag @everyone)?` : `Kirim ke ${CHANNEL}?\n\nJudul periode + tag @everyone → TOP 1–${row.entries.length} → penutup → MAJESTY BADGE`,
+      again ? `Leaderboard ini sudah pernah dikirim. Kirim LAGI ke ${CHANNEL} (dengan tag @everyone)?` : `Kirim ke ${CHANNEL}?\n\nJudul periode + tag @everyone → TOP 1–${row.entries.length} → penutup → MAJESTY BADGE → daftar Majesty Member\n\nSetelah terkirim, TOP 1–${row.entries.length} otomatis jadi Majesty Member.`,
       untagged.length ? `\n${untagged.join(', ')} tanpa tag Discord (ditulis @username Roblox).` : '',
     ].join('')
     if (!window.confirm(msg)) return
@@ -285,6 +292,23 @@ export default function SaujanaAdmin() {
                   </li>
                 ))}
               </ol>
+              {analysis.majesty.length > 0 && (
+                <div className="mt-4">
+                  <p className="text-[12px] text-muted mb-1.5">
+                    👑 <b className="text-fg">Majesty Member</b> tidak ikut TOP baru (sudah pernah masuk). Mereka tampil di daftar paling bawah dengan spending periode ini:
+                  </p>
+                  <ul className="divide-y divide-line rounded-lg border border-line">
+                    {analysis.majesty.map((m) => (
+                      <li key={m.roblox_id} className="flex items-center gap-3 px-4 py-2 text-sm">
+                        <span className="font-semibold">@{m.name || m.roblox_id}</span>
+                        {m.since && <span className="text-[12px] text-muted">sejak {m.since}</span>}
+                        <span className="ml-auto text-muted text-[12px]">{m.purchases ? `${m.purchases}x beli` : 'tidak ada spending'}</span>
+                        <span className="font-bold tabular-nums w-28 text-right">{m.total ? `R$ ${fmtRobux(m.total)}` : '–'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div className="mt-4 flex flex-col-reverse sm:flex-row gap-3">
                 <button type="button" onClick={() => setAnalysis(null)} className="btn-ghost py-3 sm:flex-1">Batal</button>
                 <button type="button" onClick={startLeaderboard} disabled={saving || !analysis.top.length} className="btn-primary py-3 sm:flex-[2]">
@@ -297,6 +321,9 @@ export default function SaujanaAdmin() {
 
         {/* Leaderboard aktif */}
         {active && <Editor row={active} urls={urls} saving={saving} onEntry={setEntry} onSearch={searchDiscord} onSend={send} />}
+
+        {/* Majesty Member */}
+        <MajestyManager members={majesty} error={majestyError} onChanged={() => load(true)} onError={setError} onNotice={setNotice} />
 
         {/* Riwayat */}
         <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Riwayat leaderboard">
@@ -353,7 +380,7 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
   const working = WORKING.includes(row.status)
   const entries = [...(row.entries || [])].sort((a, b) => a.rank - b.rank)
   const resultOf = (rank) => (row.results || []).find((r) => r.rank === rank)
-  const extras = [[-1, 'Judul + @everyone'], [0, 'Penutup'], [100, 'MAJESTY BADGE']].map(([rank, label]) => ({ ...resultOf(rank), label })).filter((r) => r.rank != null)
+  const extras = [[-1, 'Judul + @everyone'], [0, 'Penutup'], [100, 'MAJESTY BADGE'], [200, 'Majesty Member'], [201, 'Majesty Member (2)'], [202, 'Majesty Member (3)']].map(([rank, label]) => ({ ...resultOf(rank), label })).filter((r) => r.rank != null)
 
   return (
     <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Leaderboard">
@@ -375,11 +402,11 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
 
       <div className="px-4 sm:px-5 py-4 border-t border-line">
         <h3 className="font-display font-bold tracking-tight mb-1">👁️ Preview di Discord</h3>
-        <p className="text-[12px] text-muted mb-3">Tampilan yang akan muncul di {CHANNEL}, dikirim berurutan oleh bot: judul periode dengan tag @everyone, TOP 1–{entries.length}, pesan penutup, lalu info MAJESTY BADGE.</p>
+        <p className="text-[12px] text-muted mb-3">Tampilan yang akan muncul di {CHANNEL}, dikirim berurutan oleh bot: judul periode dengan tag @everyone, TOP 1–{entries.length} (spender baru), pesan penutup, info MAJESTY BADGE, lalu daftar Majesty Member.</p>
         <DiscordChannelPreview
           channelName={row.source?.channel_name || CHANNEL.slice(1)}
           bot={row.source?.bot}
-          mention={mentionName(entries)}
+          mention={mentionName(row)}
           channel={(id) => row.source?.channels?.[id]}
           messages={[
             { content: headerMessage(row), highlight: true },
@@ -389,6 +416,7 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
             })),
             { content: CLOSING },
             { content: MAJESTY },
+            ...majestyMessages(row).map((content) => ({ content })),
           ]}
         />
         {extras.length > 0 && (
@@ -476,5 +504,93 @@ function EntryRow({ e, url, disabled, result, onChange, onSearch }) {
           : <span className="inline-block rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ {result.error}</span>)}
       </div>
     </li>
+  )
+}
+
+function MajestyManager({ members, error, onChanged, onError, onNotice }) {
+  const [q, setQ] = useState('')
+  const [discord, setDiscord] = useState('')
+  const [since, setSince] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [edit, setEdit] = useState({}) // roblox_id → discord id yang sedang diketik
+
+  async function add() {
+    const dId = discord.trim().replace(/[<@!>]/g, '')
+    if (dId && !/^\d{15,21}$/.test(dId)) return onError('ID Discord berupa 17–20 digit angka.')
+    setBusy(true)
+    try {
+      const u = await findRobloxUser(q)
+      if (!u) throw new Error(`Akun Roblox "${q.trim()}" tidak ditemukan.`)
+      await addMajesty({ roblox_id: String(u.id), name: u.name, display_name: u.displayName, discord_id: dId || null, since: since.trim().toUpperCase() })
+      setQ(''); setDiscord('')
+      onNotice(`@${u.name} ditambahkan ke Majesty Member.`)
+      onChanged()
+    } catch (e) {
+      onError(e.message)
+    }
+    setBusy(false)
+  }
+
+  async function saveDiscord(m) {
+    const v = (edit[m.roblox_id] ?? '').trim().replace(/[<@!>]/g, '')
+    if (v && !/^\d{15,21}$/.test(v)) return onError('ID Discord berupa 17–20 digit angka.')
+    try {
+      await updateMajesty(m.roblox_id, { discord_id: v || null })
+      setEdit((x) => { const n = { ...x }; delete n[m.roblox_id]; return n })
+      onChanged()
+    } catch (e) { onError(e.message) }
+  }
+
+  async function remove(m) {
+    if (!window.confirm(`Keluarkan @${m.name || m.roblox_id} dari Majesty Member? Dia bisa masuk TOP baru lagi.`)) return
+    try { await removeMajesty(m.roblox_id); onChanged() } catch (e) { onError(e.message) }
+  }
+
+  return (
+    <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Majesty Member">
+      <div className="px-4 sm:px-5 py-4 border-b border-line">
+        <div className="flex items-center justify-between gap-3">
+          <h2 className="font-display font-bold text-lg tracking-tight">👑 Majesty Member</h2>
+          <span className="text-[13px] text-muted tabular-nums">{members.length} akun</span>
+        </div>
+        <p className="text-[12px] text-muted mt-1 max-w-[75ch]">
+          Akun yang pernah masuk TOP 5. Tidak diumumkan lagi sebagai TOP baru, hanya tampil di daftar paling bawah dengan spending periode terbaru.
+          TOP 5 baru otomatis masuk ke sini setelah leaderboard terkirim. Tag Discord diambil dari sini.
+        </p>
+      </div>
+      {error ? <p className="m-4 sm:m-5 rounded-lg border border-danger/40 bg-danger/10 px-4 py-2.5 text-sm text-danger">{error}</p> : (
+        <>
+          <ul>
+            {members.map((m) => (
+              <li key={m.roblox_id} className="px-4 sm:px-5 py-3 border-b border-line flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+                <a href={`https://www.roblox.com/users/${m.roblox_id}/profile`} target="_blank" rel="noreferrer" className="font-semibold hover:underline">
+                  {m.display_name || m.name} <span className="text-muted font-normal">@{m.name || m.roblox_id}</span> ↗
+                </a>
+                {m.since && <span className="rounded-md bg-gold/15 px-2 py-0.5 text-[12px] font-bold text-gold-soft">{m.since}{m.rank ? ` · TOP ${m.rank}` : ''}</span>}
+                <span className="ml-auto flex items-center gap-2">
+                  <input value={edit[m.roblox_id] ?? m.discord_id ?? ''} onChange={(e) => setEdit((x) => ({ ...x, [m.roblox_id]: e.target.value }))}
+                    placeholder="ID Discord (opsional)" inputMode="numeric" className="field py-1.5 text-[13px] font-mono w-52"
+                    onKeyDown={(e) => e.key === 'Enter' && saveDiscord(m)} />
+                  {edit[m.roblox_id] !== undefined && edit[m.roblox_id] !== (m.discord_id ?? '') && (
+                    <button type="button" onClick={() => saveDiscord(m)} className="btn-ghost py-1.5 px-3 text-[13px]">Simpan</button>
+                  )}
+                  <button type="button" onClick={() => remove(m)} className="px-3 py-1.5 rounded-md text-muted hover:bg-danger/10 hover:text-danger text-[13px]">Keluarkan</button>
+                </span>
+              </li>
+            ))}
+            {members.length === 0 && <li className="py-8 text-center text-muted text-sm">Belum ada Majesty Member.</li>}
+          </ul>
+          <div className="px-4 sm:px-5 py-4 flex flex-wrap items-end gap-2">
+            <div className="flex-1 min-w-[12rem]">
+              <label className="label" htmlFor="mj-q">Tambah manual</label>
+              <input id="mj-q" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Username / ID Roblox" className="field py-2 text-sm" />
+            </div>
+            <input value={discord} onChange={(e) => setDiscord(e.target.value)} placeholder="ID Discord (opsional)" inputMode="numeric" className="field py-2 text-sm font-mono w-52" />
+            <input value={since} onChange={(e) => setSince(e.target.value)} placeholder="Sejak, mis. NOV 2026" className="field py-2 text-sm w-40" />
+            <button type="button" onClick={add} disabled={busy || !q.trim()} className="btn-ghost py-2 px-4 text-sm">{busy ? 'Mencari…' : 'Tambah'}</button>
+          </div>
+        </>
+      )}
+    </section>
   )
 }

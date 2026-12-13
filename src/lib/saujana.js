@@ -6,6 +6,9 @@ export const TOP_N = 5
 
 function friendly(error) {
   const msg = error?.message || ''
+  if (/saujana_majesty|majesty/.test(msg) && /does not exist|schema cache|relation|column/i.test(msg)) {
+    return new Error('Database belum di-update. Jalankan file supabase/migration-025-majesty-member.sql di Supabase SQL Editor.')
+  }
   if (/saujana_leaderboards/.test(msg) && /does not exist|schema cache|relation/i.test(msg)) {
     return new Error('Database belum di-update. Jalankan file supabase/migration-024-top-spender-saujana.sql di Supabase SQL Editor.')
   }
@@ -90,8 +93,11 @@ export async function readFiles(files) {
   return { files: files.map((f) => f.name), rows, other, sales, minDate: first.slice(0, 10), maxDate: last.slice(0, 10) }
 }
 
-/** Peringkat spender dari pembelian di rentang tanggal fromDate..toDate (YYYY-MM-DD, UTC, termasuk kedua ujung) */
-export function rankSales(data, fromDate, toDate) {
+/**
+ * Peringkat spender dari pembelian di rentang tanggal fromDate..toDate (YYYY-MM-DD, UTC, termasuk kedua ujung).
+ * members: Majesty Member (pernah masuk TOP 5) → tidak ikut TOP baru, spending periodenya ada di `majesty`.
+ */
+export function rankSales(data, fromDate, toDate, members = []) {
   const byBuyer = new Map()
   const byType = {}
   let robux = 0, revenue = 0, heldRevenue = 0
@@ -107,10 +113,21 @@ export function rankSales(data, fromDate, toDate) {
     revenue += s.revenue
     if (s.held) heldRevenue += s.revenue
   }
-  const ranking = [...byBuyer.values()].sort((a, b) => b.total - a.total || b.purchases - a.purchases)
+  const all = [...byBuyer.values()].sort((a, b) => b.total - a.total || b.purchases - a.purchases)
+  const memberIds = new Set(members.map((m) => String(m.roblox_id)))
+  const ranking = all.filter((b) => !memberIds.has(b.roblox_id))
+  const majesty = members.map((m) => {
+    const b = byBuyer.get(String(m.roblox_id))
+    return {
+      roblox_id: String(m.roblox_id), name: m.name || null, display_name: m.display_name || null, discord_id: m.discord_id || null,
+      since: m.since || '', total: b ? Math.round(b.total) : 0, purchases: b?.purchases || 0,
+      overall_rank: b ? all.indexOf(b) + 1 : null,
+    }
+  }).sort((a, b) => b.total - a.total)
   return {
+    majesty,
     files: data.files, rows: data.rows, other: data.other, robux, revenue, heldRevenue, byType, fromDate, toDate,
-    buyers: ranking.length, purchases: ranking.reduce((s, b) => s + b.purchases, 0),
+    buyers: all.length, purchases: all.reduce((s, b) => s + b.purchases, 0),
     period: periodLabel(`${fromDate}T00:00:00Z`, `${toDate}T00:00:00Z`),
     top: ranking.slice(0, 10).map((b, i) => ({ rank: i + 1, ...b, total: Math.round(b.total) })),
   }
@@ -192,3 +209,67 @@ export function periodHeading(row) {
   return ya === yb ? `${MON[ma - 1]} - ${MON[mb - 1]} ${yb}` : `${MON[ma - 1]} ${ya} - ${MON[mb - 1]} ${yb}`
 }
 export const headerMessage = (row) => `@everyone\n# 🔊 TOP SPENDER PERIODE ${periodHeading(row)}`
+
+/**
+ * Daftar MAJESTY MEMBER (paling bawah), sama dengan bot: yang pernah masuk TOP 5 + spending periode ini.
+ * Dipecah jadi beberapa pesan kalau lebih dari 2000 karakter.
+ */
+export function majestyMessages(row) {
+  const list = [...(row.majesty || [])].sort((a, b) => (b.total || 0) - (a.total || 0))
+  if (!list.length) return []
+  const head = [
+    '====================',
+    '',
+    '# 👑 MAJESTY MEMBER',
+    `-# Top Spender periode sebelumnya · spending periode ${periodHeading(row)}`,
+  ]
+  const lines = list.map((m) => {
+    const tag = m.discord_id ? `<@${m.discord_id}>` : `@${m.name || m.roblox_id}`
+    return m.total > 0 ? `- ${tag} · **${fmtRobux(m.total)} Robux**` : `- ${tag}`
+  })
+  const out = []
+  let cur = head.join('\n')
+  for (const l of lines) {
+    if ((cur + '\n' + l).length > 1990) { out.push(cur); cur = l } else cur += '\n' + l
+  }
+  out.push(cur)
+  return out
+}
+
+// ---------- Majesty Member ----------
+const MAJESTY_TABLE = 'saujana_majesty'
+
+export async function listMajesty() {
+  const { data, error } = await supabase.from(MAJESTY_TABLE).select('*').order('created_at').order('rank')
+  if (error) throw friendly(error)
+  return data
+}
+
+export async function addMajesty(values) {
+  const { data, error } = await supabase.from(MAJESTY_TABLE).insert(values).select().single()
+  if (error) {
+    if (/duplicate key/i.test(error.message)) throw new Error('Akun Roblox ini sudah jadi Majesty Member.')
+    throw friendly(error)
+  }
+  return data
+}
+
+export async function updateMajesty(robloxId, values) {
+  const { error } = await supabase.from(MAJESTY_TABLE).update(values).eq('roblox_id', robloxId)
+  if (error) throw friendly(error)
+}
+
+export async function removeMajesty(robloxId) {
+  const { error } = await supabase.from(MAJESTY_TABLE).delete().eq('roblox_id', robloxId)
+  if (error) throw friendly(error)
+}
+
+/** Cari akun Roblox dari username atau user ID → { id, name, displayName } | null */
+export async function findRobloxUser(q) {
+  const v = q.trim().replace(/^@/, '')
+  const isId = /^\d+$/.test(v)
+  const res = await fetch(`/api/roblox-users?${isId ? 'ids' : 'usernames'}=${encodeURIComponent(v)}`)
+  if (!res.ok) throw new Error('Gagal mencari akun Roblox, coba lagi.')
+  const d = await res.json()
+  return (isId ? d.byId?.[v] : d.byName?.[v.toLowerCase()]) || null
+}

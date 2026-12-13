@@ -468,3 +468,10 @@ export async function downloadSaujanaCard(path) {
   if (error) throw error
   return Buffer.from(await data.arrayBuffer())
 }
+
+/** TOP 5 baru → Majesty Member (yang sudah ada tidak diubah) */
+export async function addMajestyMembers(rows) {
+  if (!dashboardEnabled || !rows.length) return
+  const { error } = await supabase.from('saujana_majesty').upsert(rows, { onConflict: 'roblox_id', ignoreDuplicates: true })
+  if (error) throw error
+}

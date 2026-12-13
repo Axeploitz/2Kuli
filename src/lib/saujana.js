@@ -60,15 +60,14 @@ export function periodLabel(from, to) {
 }
 
 /**
- * Olah 1+ file CSV Sales Of Goods → ringkasan + peringkat spender Saujana.
+ * Baca 1+ file CSV Sales Of Goods → pembelian di map Saujana saja.
  * Semua jenis pembelian di map Saujana dihitung (Game Pass, Developer Product, Private Server, dll),
  * memakai kolom Price (Robux yang dibayar pembeli). Transaksi dobel (Id sama) dihitung sekali.
  */
-export async function analyzeFiles(files) {
+export async function readFiles(files) {
   const seen = new Set()
-  const byBuyer = new Map()
-  const byType = {}
-  let rows = 0, other = 0, robux = 0, from = null, to = null
+  const sales = [] // { buyer, t, type, price }
+  let rows = 0, other = 0, first = null, last = null
   for (const file of files) {
     const data = parseCsv(await file.text())
     const missing = REQUIRED.filter((k) => !(k in (data[0] || {})))
@@ -79,23 +78,38 @@ export async function analyzeFiles(files) {
       seen.add(r.Id)
       if (!isSaujana(r)) { other++; continue }
       const price = Number(r.Price) || 0
-      if (price <= 0 || !/^\d+$/.test(r['Buyer User Id'])) continue
-      const b = byBuyer.get(r['Buyer User Id']) || { roblox_id: r['Buyer User Id'], total: 0, purchases: 0 }
-      b.total += price
-      b.purchases++
-      byBuyer.set(b.roblox_id, b)
-      byType[r['Asset Type']] = (byType[r['Asset Type']] || 0) + price
-      robux += price
       const t = r['Date and Time']
-      if (t && (!from || t < from)) from = t
-      if (t && (!to || t > to)) to = t
+      if (price <= 0 || !/^\d+$/.test(r['Buyer User Id']) || !t) continue
+      sales.push({ buyer: r['Buyer User Id'], t, type: r['Asset Type'], price })
+      if (!first || t < first) first = t
+      if (!last || t > last) last = t
     }
+  }
+  if (!sales.length) throw new Error('Tidak ada pembelian di map Saujana pada file ini.')
+  // Tanggal (UTC, sama dengan kolom "Date and Time" di laporan) untuk input tanggal
+  return { files: files.map((f) => f.name), rows, other, sales, minDate: first.slice(0, 10), maxDate: last.slice(0, 10) }
+}
+
+/** Peringkat spender dari pembelian di rentang tanggal fromDate..toDate (YYYY-MM-DD, UTC, termasuk kedua ujung) */
+export function rankSales(data, fromDate, toDate) {
+  const byBuyer = new Map()
+  const byType = {}
+  let robux = 0
+  for (const s of data.sales) {
+    const day = s.t.slice(0, 10)
+    if ((fromDate && day < fromDate) || (toDate && day > toDate)) continue
+    const b = byBuyer.get(s.buyer) || { roblox_id: s.buyer, total: 0, purchases: 0 }
+    b.total += s.price
+    b.purchases++
+    byBuyer.set(s.buyer, b)
+    byType[s.type] = (byType[s.type] || 0) + s.price
+    robux += s.price
   }
   const ranking = [...byBuyer.values()].sort((a, b) => b.total - a.total || b.purchases - a.purchases)
   return {
-    files: files.map((f) => f.name), rows, other, robux, from, to, byType,
+    files: data.files, rows: data.rows, other: data.other, robux, byType, fromDate, toDate,
     buyers: ranking.length, purchases: ranking.reduce((s, b) => s + b.purchases, 0),
-    period: periodLabel(from, to),
+    period: periodLabel(`${fromDate}T00:00:00Z`, `${toDate}T00:00:00Z`),
     top: ranking.slice(0, 10).map((b, i) => ({ rank: i + 1, ...b, total: Math.round(b.total) })),
   }
 }

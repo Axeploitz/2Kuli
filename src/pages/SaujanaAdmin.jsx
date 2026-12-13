@@ -1,10 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useNoIndex } from '../lib/useNoIndex'
 import { supabase } from '../lib/supabase'
 import { checkOwner, ownerDirectory } from '../lib/transactions'
 import {
-  TOP_N, analyzeFiles, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, updateLeaderboard,
+  TOP_N, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
 } from '../lib/saujana'
 import DashboardHeader from '../components/DashboardHeader'
 
@@ -40,7 +40,8 @@ export default function SaujanaAdmin() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
-  const [analysis, setAnalysis] = useState(null)
+  const [csv, setCsv] = useState(null) // hasil baca CSV (pembelian Saujana)
+  const [range, setRange] = useState({ from: '', to: '' }) // YYYY-MM-DD (UTC)
   const [reading, setReading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [dragOver, setDragOver] = useState(false)
@@ -89,6 +90,9 @@ export default function SaujanaAdmin() {
   const myName = directory.find((d) => d.id === session?.user?.id)?.name || ''
   const nameOfId = (id) => directory.find((d) => d.id === id)?.name || '–'
   const active = history.find((r) => r.id === activeId) || history[0] || null
+  const rangeError = csv && (!range.from || !range.to) ? 'Isi tanggal mulai & sampai.' : range.from > range.to ? 'Tanggal mulai harus sebelum tanggal sampai.' : ''
+  const analysis = useMemo(() => (csv && !rangeError ? rankSales(csv, range.from, range.to) : null), [csv, range, rangeError])
+  const setAnalysis = (v) => { if (!v) setCsv(null) }
 
   // ---- Upload CSV ----
   async function readFiles(list) {
@@ -97,23 +101,23 @@ export default function SaujanaAdmin() {
     setReading(true)
     setError('')
     try {
-      const a = await analyzeFiles(files)
-      if (!a.top.length) throw new Error('Tidak ada pembelian di map Saujana pada file ini.')
-      setAnalysis(a)
+      const data = await readCsvFiles(files)
+      setCsv(data)
+      setRange({ from: data.minDate, to: data.maxDate })
     } catch (e) {
-      setAnalysis(null)
+      setCsv(null)
       setError(e.message)
     }
     setReading(false)
   }
 
   async function startLeaderboard() {
-    if (!analysis) return
+    if (!analysis?.top.length) return setError('Tidak ada pembelian Saujana di rentang tanggal ini.')
     setSaving(true)
     try {
       const row = await createLeaderboard({
         period: analysis.period,
-        source: { files: analysis.files, rows: analysis.rows, purchases: analysis.purchases, buyers: analysis.buyers, robux: analysis.robux, from: analysis.from, to: analysis.to, by_type: analysis.byType },
+        source: { files: analysis.files, rows: analysis.rows, purchases: analysis.purchases, buyers: analysis.buyers, robux: analysis.robux, date_from: analysis.fromDate, date_to: analysis.toDate, by_type: analysis.byType },
         entries: analysis.top.slice(0, TOP_N).map(({ rank, roblox_id, total, purchases }) => ({ rank, roblox_id, total, purchases })),
         status: 'resolve',
       })
@@ -225,8 +229,32 @@ export default function SaujanaAdmin() {
               onChange={(e) => { readFiles(e.target.files); e.target.value = '' }} />
           </div>
 
-          {analysis && (
+          {csv && (
             <div className="mt-5">
+              <div className="flex flex-wrap items-end gap-3 mb-4">
+                <div>
+                  <label className="label" htmlFor="sj-from">Dari tanggal</label>
+                  <input id="sj-from" type="date" className="field py-2 text-sm" value={range.from} min={csv.minDate} max={csv.maxDate}
+                    onChange={(e) => setRange((r) => ({ ...r, from: e.target.value }))} />
+                </div>
+                <div>
+                  <label className="label" htmlFor="sj-to">Sampai tanggal</label>
+                  <input id="sj-to" type="date" className="field py-2 text-sm" value={range.to} min={csv.minDate} max={csv.maxDate}
+                    onChange={(e) => setRange((r) => ({ ...r, to: e.target.value }))} />
+                </div>
+                {(range.from !== csv.minDate || range.to !== csv.maxDate) && (
+                  <button type="button" onClick={() => setRange({ from: csv.minDate, to: csv.maxDate })} className="btn-ghost py-2 px-3 text-sm">Semua tanggal</button>
+                )}
+                <p className="text-[12px] text-muted basis-full">
+                  Isi laporan: {csv.minDate.split('-').reverse().join('/')} – {csv.maxDate.split('-').reverse().join('/')}. Tanggal mengikuti kolom &quot;Date and Time&quot; di laporan (UTC), kedua tanggal ikut dihitung.
+                </p>
+                {rangeError && <p className="text-[12px] text-danger basis-full">{rangeError}</p>}
+              </div>
+            </div>
+          )}
+
+          {analysis && (
+            <div>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
                 <Stat label="Periode" value={analysis.period || '–'} />
                 <Stat label="Pembelian Saujana" value={analysis.purchases.toLocaleString('id-ID')} />
@@ -249,7 +277,7 @@ export default function SaujanaAdmin() {
               </ol>
               <div className="mt-4 flex flex-col-reverse sm:flex-row gap-3">
                 <button type="button" onClick={() => setAnalysis(null)} className="btn-ghost py-3 sm:flex-1">Batal</button>
-                <button type="button" onClick={startLeaderboard} disabled={saving} className="btn-primary py-3 sm:flex-[2]">
+                <button type="button" onClick={startLeaderboard} disabled={saving || !analysis.top.length} className="btn-primary py-3 sm:flex-[2]">
                   {saving ? 'Menyimpan…' : 'Lanjut: cari akun & buat gambar profil'}
                 </button>
               </div>

@@ -165,3 +165,30 @@ export const CLOSING = [
   '```Data diambil dari laporan Sales Of Goods komunitas.```',
   "```Data is sourced from the community's Sales Of Goods reports.```",
 ].join('\n')
+
+export const TICKET_CHANNEL_ID = '1407395440181117099' // #【🎫】open-ticket
+export const MAJESTY = [
+  '====================',
+  '',
+  '# THE TOP 5 SPENDERS CAN CLAIM AN EXCLUSIVE **MAJESTY BADGE!**',
+  `*please text <#${TICKET_CHANNEL_ID}>  to claim yours!*`,
+  '',
+  '```BADGE KHUSUS MAJESTY AKAN DIPERBARUI SETIAP BULAN (THE EXCLUSIVE MAJESTY BADGE UPDATE EVERY MONTH)',
+  'EXCLUSIVE BENEFITS :',
+  '- MAJESTY Join Notification',
+  '- MAJESTY Custom Profile tag',
+  '- MAJESTY Chat Tag',
+  '- MAJESTY Tag',
+  '- MAJESTY Overhead```',
+].join('\n')
+
+const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+/** "NOV - DEC 2026" dari rentang tanggal leaderboard (sama dengan bot) */
+export function periodHeading(row) {
+  const a = row.source?.date_from, b = row.source?.date_to
+  if (!a || !b) return String(row.period || '').toUpperCase()
+  const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number)
+  if (ya === yb && ma === mb) return `${MON[ma - 1]} ${ya}`
+  return ya === yb ? `${MON[ma - 1]} - ${MON[mb - 1]} ${yb}` : `${MON[ma - 1]} ${ya} - ${MON[mb - 1]} ${yb}`
+}
+export const headerMessage = (row) => `@everyone\n# 🔊 TOP SPENDER PERIODE ${periodHeading(row)}`

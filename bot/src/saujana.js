@@ -18,6 +18,33 @@ const CLOSING = [
   "```Data is sourced from the community's Sales Of Goods reports.```",
 ].join('\n')
 
+export const TICKET_CHANNEL_ID = process.env.SAUJANA_TICKET_CHANNEL_ID || '1407395440181117099' // #【🎫】open-ticket
+const MAJESTY = [
+  '====================',
+  '',
+  '# THE TOP 5 SPENDERS CAN CLAIM AN EXCLUSIVE **MAJESTY BADGE!**',
+  `*please text <#${TICKET_CHANNEL_ID}>  to claim yours!*`,
+  '',
+  '```BADGE KHUSUS MAJESTY AKAN DIPERBARUI SETIAP BULAN (THE EXCLUSIVE MAJESTY BADGE UPDATE EVERY MONTH)',
+  'EXCLUSIVE BENEFITS :',
+  '- MAJESTY Join Notification',
+  '- MAJESTY Custom Profile tag',
+  '- MAJESTY Chat Tag',
+  '- MAJESTY Tag',
+  '- MAJESTY Overhead```',
+].join('\n')
+
+const MON = ['JAN', 'FEB', 'MAR', 'APR', 'MAY', 'JUN', 'JUL', 'AUG', 'SEP', 'OCT', 'NOV', 'DEC']
+/** "NOV - DEC 2026" dari tanggal rentang leaderboard (YYYY-MM-DD) */
+export function periodHeading(row) {
+  const a = row.source?.date_from, b = row.source?.date_to
+  if (!a || !b) return String(row.period || '').toUpperCase()
+  const [ya, ma] = a.split('-').map(Number), [yb, mb] = b.split('-').map(Number)
+  if (ya === yb && ma === mb) return `${MON[ma - 1]} ${ya}`
+  return ya === yb ? `${MON[ma - 1]} - ${MON[mb - 1]} ${yb}` : `${MON[ma - 1]} ${ya} - ${MON[mb - 1]} ${yb}`
+}
+export const headerMessage = (row) => `@everyone\n# 🔊 TOP SPENDER PERIODE ${periodHeading(row)}`
+
 const fmt = (n) => Number(n || 0).toLocaleString('de-DE') // 16755 → 16.755
 const tagOf = (e) => (e.discord_id ? `<@${e.discord_id}>` : `@${e.name || e.roblox_id}`)
 
@@ -257,7 +284,8 @@ async function doResolve(row) {
     ? { name: me.displayName, color: me.displayHexColor === '#000000' ? null : me.displayHexColor, avatar: me.displayAvatarURL({ size: 128 }) }
     : { name: client.user.displayName, color: null, avatar: client.user.displayAvatarURL({ size: 128 }) }
   const channel = await client.channels.fetch(SAUJANA_CHANNEL_ID).catch(() => null)
-  const source = { ...(row.source || {}), bot, channel_name: channel?.name || 'top-spender-saujana' }
+  const ticket = await client.channels.fetch(TICKET_CHANNEL_ID).catch(() => null)
+  const source = { ...(row.source || {}), bot, channel_name: channel?.name || 'top-spender-saujana', channels: { [TICKET_CHANNEL_ID]: ticket?.name || 'open-ticket' } }
   await updateSaujana(row.id, { entries, source, status: 'draft', error: null }, 'resolving')
   console.log(`🏆 Top Spender Saujana siap dicek di website (${entries.length} akun)`)
 }
@@ -266,31 +294,35 @@ async function doSend(row) {
   const ch = await client.channels.fetch(SAUJANA_CHANNEL_ID)
   const results = []
   const entries = [...(row.entries || [])].sort((a, b) => a.rank - b.rank)
+  // Urutan: judul periode + @everyone → TOP 1–5 (+ kartu) → penutup → MAJESTY BADGE.
+  // rank di results: -1 judul, 1–5 TOP, 0 penutup, 100 MAJESTY
+  const steps = [
+    { rank: -1, send: () => ({ content: headerMessage(row), allowedMentions: { parse: ['everyone'] } }) },
+    ...entries.map((e) => ({
+      rank: e.rank,
+      send: async () => {
+        let card
+        try { card = e.card && e.card_style === CARD_STYLE ? await downloadSaujanaCard(e.card) : null } catch { card = null }
+        if (!card) card = (await renderCard(e, row.period)).buffer
+        return {
+          content: entryMessage(e),
+          files: [{ attachment: card, name: `top-${e.rank}-${e.name || e.roblox_id}.png` }],
+          allowedMentions: { parse: [], users: e.discord_id ? [e.discord_id] : [] },
+        }
+      },
+    })),
+    { rank: 0, send: () => ({ content: CLOSING, allowedMentions: { parse: [] } }) },
+    { rank: 100, send: () => ({ content: MAJESTY, allowedMentions: { parse: [] } }) },
+  ]
   let failed = false
-  for (const e of entries) {
+  for (const step of steps) {
     try {
-      let card
-      try { card = e.card && e.card_style === CARD_STYLE ? await downloadSaujanaCard(e.card) : null } catch { card = null }
-      if (!card) card = (await renderCard(e, row.period)).buffer
-      const msg = await ch.send({
-        content: entryMessage(e),
-        files: [{ attachment: card, name: `top-${e.rank}-${e.name || e.roblox_id}.png` }],
-        allowedMentions: { parse: [], users: e.discord_id ? [e.discord_id] : [] },
-      })
-      results.push({ rank: e.rank, ok: true, message_id: msg.id, url: msg.url })
+      const msg = await ch.send(await step.send())
+      results.push({ rank: step.rank, ok: true, message_id: msg.id, url: msg.url })
     } catch (err) {
-      results.push({ rank: e.rank, ok: false, error: err.message })
+      results.push({ rank: step.rank, ok: false, error: err.message })
       failed = true
-      break // jangan lanjut supaya urutan TOP tidak loncat
-    }
-  }
-  if (!failed) {
-    try {
-      const msg = await ch.send({ content: CLOSING, allowedMentions: { parse: [] } })
-      results.push({ rank: 0, ok: true, message_id: msg.id, url: msg.url })
-    } catch (err) {
-      results.push({ rank: 0, ok: false, error: err.message })
-      failed = true
+      break // jangan lanjut supaya urutan pesan tidak loncat
     }
   }
   const okCount = results.filter((r) => r.ok).length
@@ -299,7 +331,7 @@ async function doSend(row) {
     status, results, sent_at: new Date().toISOString(),
     error: failed ? results.find((r) => !r.ok)?.error || 'Gagal mengirim' : null,
   })
-  console.log(`🏆 Top Spender Saujana terkirim: ${okCount} pesan (${status})`)
+  console.log(`🏆 Top Spender Saujana terkirim: ${okCount}/${steps.length} pesan (${status})`)
 }
 
 async function handle(row) {

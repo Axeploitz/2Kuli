@@ -4,7 +4,7 @@ import { useNoIndex } from '../lib/useNoIndex'
 import { supabase } from '../lib/supabase'
 import { checkOwner, ownerDirectory } from '../lib/transactions'
 import {
-  CLOSING, TOP_N, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
+  CLOSING, MAJESTY, TOP_N, headerMessage, cardUrls, createLeaderboard, deleteLeaderboard, entryMessage, fmtRobux, listLeaderboards, rankSales, readFiles as readCsvFiles, updateLeaderboard,
 } from '../lib/saujana'
 import DashboardHeader from '../components/DashboardHeader'
 import DiscordChannelPreview from '../components/DiscordChannelPreview'
@@ -159,7 +159,7 @@ export default function SaujanaAdmin() {
     const untagged = row.entries.filter((e) => !e.discord_id).map((e) => `TOP ${e.rank}`)
     const again = row.status === 'sent' || row.status === 'partial'
     const msg = [
-      again ? `Leaderboard ini sudah pernah dikirim. Kirim LAGI ke ${CHANNEL}?` : `Kirim TOP 1–${row.entries.length} + pesan penutup ke ${CHANNEL}?`,
+      again ? `Leaderboard ini sudah pernah dikirim. Kirim LAGI ke ${CHANNEL} (dengan tag @everyone)?` : `Kirim ke ${CHANNEL}?\n\nJudul periode + tag @everyone → TOP 1–${row.entries.length} → penutup → MAJESTY BADGE`,
       untagged.length ? `\n${untagged.join(', ')} tanpa tag Discord (ditulis @username Roblox).` : '',
     ].join('')
     if (!window.confirm(msg)) return
@@ -353,7 +353,7 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
   const working = WORKING.includes(row.status)
   const entries = [...(row.entries || [])].sort((a, b) => a.rank - b.rank)
   const resultOf = (rank) => (row.results || []).find((r) => r.rank === rank)
-  const closing = resultOf(0)
+  const extras = [[-1, 'Judul + @everyone'], [0, 'Penutup'], [100, 'MAJESTY BADGE']].map(([rank, label]) => ({ ...resultOf(rank), label })).filter((r) => r.rank != null)
 
   return (
     <section className="card mt-8 shadow-2xl shadow-black/40" aria-label="Leaderboard">
@@ -375,22 +375,29 @@ function Editor({ row, urls, saving, onEntry, onSearch, onSend }) {
 
       <div className="px-4 sm:px-5 py-4 border-t border-line">
         <h3 className="font-display font-bold tracking-tight mb-1">👁️ Preview di Discord</h3>
-        <p className="text-[12px] text-muted mb-3">Tampilan yang akan muncul di {CHANNEL}: TOP 1–{entries.length} lalu pesan penutup, dikirim berurutan oleh bot.</p>
+        <p className="text-[12px] text-muted mb-3">Tampilan yang akan muncul di {CHANNEL}, dikirim berurutan oleh bot: judul periode dengan tag @everyone, TOP 1–{entries.length}, pesan penutup, lalu info MAJESTY BADGE.</p>
         <DiscordChannelPreview
           channelName={row.source?.channel_name || CHANNEL.slice(1)}
           bot={row.source?.bot}
           mention={mentionName(entries)}
+          channel={(id) => row.source?.channels?.[id]}
           messages={[
+            { content: headerMessage(row), highlight: true },
             ...entries.map((e) => ({
               content: entryMessage(e),
               image: { url: urls[e.card], width: 1600, height: 700, placeholder: e.card_error ? 'Gambar gagal dibuat' : 'Gambar profil sedang dibuat…' },
             })),
             { content: CLOSING },
+            { content: MAJESTY },
           ]}
         />
-        {closing && (closing.ok
-          ? <a href={closing.url} target="_blank" rel="noreferrer" className="inline-block mt-2 rounded-md bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok hover:bg-ok/20">✓ Penutup terkirim ↗</a>
-          : <span className="inline-block mt-2 rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ Penutup: {closing.error}</span>)}
+        {extras.length > 0 && (
+          <div className="mt-2 flex flex-wrap gap-1.5">
+            {extras.map((r) => (r.ok
+              ? <a key={r.rank} href={r.url} target="_blank" rel="noreferrer" className="rounded-md bg-ok/10 px-2 py-0.5 text-[12px] font-semibold text-ok hover:bg-ok/20">✓ {r.label} ↗</a>
+              : <span key={r.rank} className="rounded-md bg-danger/10 px-2 py-0.5 text-[12px] font-semibold text-danger">✕ {r.label}: {r.error}</span>))}
+          </div>
+        )}
         <button type="button" onClick={() => onSend(row)} disabled={working || saving || !entries.length}
           className="btn-primary w-full py-3 mt-4">
           {row.status === 'sending' || row.status === 'pending' ? 'Mengirim…'

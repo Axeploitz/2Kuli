@@ -25,7 +25,7 @@ function withEmoji(text, key) {
 }
 
 // ---------- Markdown inline ----------
-const INLINE_RE = /(\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\n]+?)\*|_([^_\n]+?)_|`([^`\n]+?)`|<@!?(\d{15,21})>|<#(\d{15,21})>)/
+const INLINE_RE = /(\*\*([\s\S]+?)\*\*|__([\s\S]+?)__|~~([\s\S]+?)~~|\*([^*\n]+?)\*|_([^_\n]+?)_|`([^`\n]+?)`|<@!?(\d{15,21})>|<#(\d{15,21})>|@(everyone|here)\b)/
 function inline(text, ctx, key = 'i') {
   const out = []
   let rest = text, n = 0
@@ -47,7 +47,14 @@ function inline(text, ctx, key = 'i') {
         </span>,
       )
     } else if (m[9] != null) {
-      out.push(<span key={k} className="rounded-[3px] px-[2px] font-medium bg-[rgba(88,101,242,.3)] text-[#c9cdfb]"># {ctx.channel?.(m[9]) || 'unknown'}</span>)
+      out.push(
+        <span key={k} className="rounded-[3px] px-[2px] font-medium cursor-pointer bg-[rgba(88,101,242,.3)] text-[#c9cdfb] hover:bg-[#5865f2] hover:text-white">
+          <svg width="16" height="16" viewBox="0 0 24 24" className="inline-block align-[-0.2em] mr-0.5" aria-hidden="true"><path fill="currentColor" fillRule="evenodd" d="M10.99 3.16A1 1 0 1 0 9 2.84L8.15 8H4a1 1 0 0 0 0 2h3.82l-.67 4H3a1 1 0 1 0 0 2h3.82l-.8 4.84a1 1 0 0 0 1.97.32L8.85 16h4.97l-.8 4.84a1 1 0 0 0 1.97.32l.86-5.16H20a1 1 0 1 0 0-2h-3.82l.67-4H21a1 1 0 1 0 0-2h-3.82l.8-4.84a1 1 0 1 0-1.97-.32L15.15 8h-4.97l.8-4.84ZM14.15 14l.67-4H9.85l-.67 4h4.97Z" clipRule="evenodd" /></svg>
+          {inline(ctx.channel?.(m[9]) || 'unknown', {}, `${k}-c`)}
+        </span>,
+      )
+    } else if (m[10] != null) {
+      out.push(<span key={k} className="rounded-[3px] px-[2px] font-medium cursor-pointer bg-[rgba(88,101,242,.3)] text-[#c9cdfb] hover:bg-[#5865f2] hover:text-white">@{m[10]}</span>)
     }
     rest = rest.slice(m.index + m[0].length)
   }
@@ -130,9 +137,9 @@ function Attachment({ image }) {
  * messages: [{ content, image?: { url, width, height, placeholder? } }]
  * bot: { name, color, avatar } · mention(id) → nama yang tampil · channelName
  */
-export default function DiscordChannelPreview({ messages, bot, mention, channelName = 'channel' }) {
+export default function DiscordChannelPreview({ messages, bot, mention, channel, channelName = 'channel' }) {
   const now = new Date()
-  const ctx = { mention }
+  const ctx = { mention, channel }
   return (
     <div className="rounded-xl overflow-hidden border border-black/40 bg-[#313338] text-[#dbdee1] shadow-xl shadow-black/30" style={{ fontFamily: FONT }}>
       {/* Header channel */}
@@ -145,7 +152,7 @@ export default function DiscordChannelPreview({ messages, bot, mention, channelN
 
       <div className="py-4 text-[1rem] leading-[1.375rem]">
         {messages.map((msg, i) => (
-          <div key={i} className={`group relative pl-[72px] pr-12 hover:bg-[#2e3035] ${i === 0 ? 'mt-0 pt-0.5 pb-0.5' : 'py-0.5'}`}>
+          <div key={i} className={`group relative pl-[72px] pr-12 ${msg.highlight ? 'bg-[rgba(240,177,50,.1)] hover:bg-[rgba(240,177,50,.08)] before:absolute before:inset-y-0 before:left-0 before:w-0.5 before:bg-[#f0b132]' : 'hover:bg-[#2e3035]'} ${i === 0 ? 'mt-0 pt-0.5 pb-0.5' : 'py-0.5'}`}>
             {i === 0 ? (
               <>
                 <span className="absolute left-4 top-0.5"><BotAvatar bot={bot} /></span>

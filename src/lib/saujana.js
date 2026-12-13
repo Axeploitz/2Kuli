@@ -255,7 +255,8 @@ export function majestyMessages(row) {
   const head = ['====================', '', '# 👑 MAJESTY MEMBER']
   // Spending periode terbaru; kalau periode ini tidak spend, spending saat masuk TOP 5 (periode "since")
   const lines = list.map((m) => {
-    const tag = m.discord_id ? `<@${m.discord_id}>` : `@${m.name || m.roblox_id}`
+    // Tag Discord + (username Roblox); tanpa Discord cukup @username Roblox
+    const tag = m.discord_id ? `<@${m.discord_id}>${m.name ? ` (${m.name})` : ''}` : `@${m.name || m.roblox_id}`
     if (m.total > 0) return `- ${tag} · **${fmtRobux(m.total)} Robux** · ${period}`
     if (m.since_total > 0) return `- ${tag} · **${fmtRobux(m.since_total)} Robux** · ${m.since || '-'}`
     return `- ${tag}${m.since ? ` · ${m.since}` : ''}`

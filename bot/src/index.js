@@ -158,7 +158,8 @@ client.once(Events.ClientReady, async (c) => {
     // Tombol buka/tutup di website = /opentopup /closetopup: ubah panel + kirim pengumuman
     topupOpen = open
     console.log(open ? '🟢 Tiket topup dibuka dari website' : '🔴 Tiket topup ditutup dari website')
-    await refreshPanel()
+    // Panel gagal diperbarui tidak boleh menggagalkan pengumuman
+    await refreshPanel().catch((e) => console.error('Panel topup gagal diperbarui:', e.message))
     const sent = await announceTopup(open)
     console.log(`📣 Pengumuman ${open ? 'buka' : 'tutup'} dari website:`, sent.join(' · '))
   })
@@ -421,8 +422,8 @@ async function announceTopup(open) {
   next[kind] = used
   for (const id of ANNOUNCE_CHANNEL_IDS) {
     try {
-      const ch = await client.channels.fetch(id)
-      await ch.send({ content, files, allowedMentions: { parse: ['everyone'] } })
+      const ch = await discordRetry(() => client.channels.fetch(id), 'Ambil channel pengumuman')
+      await discordRetry(() => ch.send({ content, files, allowedMentions: { parse: ['everyone'] } }), `Pengumuman topup ke ${id}`, { safe: false })
       lines.push(`✅ Pengumuman terkirim ke <#${id}>`)
     } catch (err) {
       lines.push(`⚠️ Gagal kirim ke <#${id}>: ${err.message}`)
@@ -433,14 +434,35 @@ async function announceTopup(open) {
   return lines
 }
 
+/**
+ * Coba ulang kalau koneksi ke Discord sempat putus / timeout (bukan error dari Discord seperti 403/404).
+ * Coba sampai 4x dengan jeda 2, 4, 8 detik.
+ * safe=false (kirim pesan baru): hanya diulang kalau koneksinya belum tersambung sama sekali, supaya tidak dobel.
+ */
+const CONNECT_FAIL = /Connect Timeout|UND_ERR_CONNECT|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ENETUNREACH|EHOSTUNREACH/i
+async function discordRetry(fn, label, { safe = true } = {}) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn()
+    } catch (err) {
+      const fromDiscord = (err?.status >= 400 && err?.status < 500) || /^\d{5}$/.test(String(err?.code ?? ''))
+      const notConnected = CONNECT_FAIL.test(`${err?.message} ${err?.code} ${err?.cause?.code} ${err?.cause?.message}`)
+      if (fromDiscord || (!safe && !notConnected) || i >= 4) throw err
+      console.warn(`${label} gagal (${err.message}), coba lagi ke-${i + 1}…`)
+      await new Promise((r) => setTimeout(r, 2000 * 2 ** (i - 1)))
+    }
+  }
+}
+
 /** Perbarui panel di #ticket-topup sesuai status buka/tutup */
 async function refreshPanel() {
   const loc = await getSetting('topup_panel', null)
   if (!loc?.channelId || !loc?.messageId) return
-  const channel = await client.channels.fetch(loc.channelId).catch(() => null)
-  const msg = await channel?.messages.fetch(loc.messageId).catch(() => null)
+  const notFound = (e) => (e?.status === 404 || e?.code === 10003 || e?.code === 10008 ? null : Promise.reject(e))
+  const channel = await discordRetry(() => client.channels.fetch(loc.channelId).catch(notFound), 'Ambil channel panel')
+  const msg = await (channel ? discordRetry(() => channel.messages.fetch(loc.messageId).catch(notFound), 'Ambil pesan panel') : null)
   if (!msg) return console.warn('Panel topup tidak ditemukan. Jalankan /setup-tiket lagi.')
-  await msg.edit(withLang(null, () => panelMessage()))
+  await discordRetry(() => msg.edit(withLang(null, () => panelMessage())), 'Update panel topup')
 }
 
 function usernameButtons({ change = false } = {}) {

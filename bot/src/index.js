@@ -912,13 +912,13 @@ async function closeTicket(interaction) {
 // Pricelist per metode: [jumlah Robux, harga Rp]
 const ROBUX_AMOUNTS = [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 20000, 30000, 40000, 50000]
 const PRICES = {
-  // Via Payouts: Rp13.250 per 100 Robux, Via Username: Rp14.250 per 100 Robux (semua jumlah kelipatan 50 jadi hasilnya bulat)
-  payout: ROBUX_AMOUNTS.map((r) => [r, (r * 13250) / 100]),
+  // Via Payouts: Rp13.500 per 100 Robux, Via Username: Rp14.250 per 100 Robux (semua jumlah kelipatan 50 jadi hasilnya bulat)
+  payout: ROBUX_AMOUNTS.map((r) => [r, (r * 13500) / 100]),
   username: ROBUX_AMOUNTS.map((r) => [r, (r * 14250) / 100]),
 }
 const basePrice = (robux, via = 'payout') => (PRICES[via] || PRICES.payout).find(([r]) => r === Number(robux))?.[1] ?? null
 const discounted = (price, pct) => (price == null || !pct ? price : Math.round((price * (100 - pct)) / 100))
-/** "~~Rp13.250~~ **Rp11.925**" kalau ada diskon */
+/** "~~Rp13.500~~ **Rp12.150**" kalau ada diskon */
 const priceText = (price, pct, bold = true) => (pct
   ? `~~${rupiah(price)}~~ **${rupiah(discounted(price, pct))}**`
   : bold ? `**${rupiah(price)}**` : rupiah(price))

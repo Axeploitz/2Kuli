@@ -386,8 +386,7 @@ const channelIds = (v) => v.split(',').map((s) => s.trim()).filter(Boolean)
 const ANNOUNCE_CHANNEL_IDS = channelIds(process.env.ANNOUNCE_CHANNEL_IDS ?? '1422033268169113631,1443289465031233709') // #indo-chat, #cek-topup
 const TICKET_TOPUP_CHANNEL_ID = process.env.TICKET_TOPUP_CHANNEL_ID || '1438996808381628617'
 const TESTIMONIAL_CHANNEL_ID = process.env.TESTIMONIAL_CHANNEL_ID || '1456448582076076274'
-const PRICELIST_FILE = fileURLToPath(new URL('../assets/pricelist.png', import.meta.url)) // Via Payouts
-const PRICELIST_USERNAME_FILE = fileURLToPath(new URL('../assets/pricelist-username.png', import.meta.url)) // ikut dikirim kalau Via Username buka
+const PRICELIST_FILE = fileURLToPath(new URL('../assets/pricelist.png', import.meta.url)) // 1 gambar: Via Username + Via Payouts
 
 async function toggleTopup(interaction, open) {
   const announce = interaction.options.getBoolean('umumkan') ?? true
@@ -412,8 +411,7 @@ async function announceTopup(open) {
   const kind = open ? 'open' : 'close'
   const lastAll = await getSetting('topup_announce_last', {}) || {}
   const files = !open ? [] : [
-    [PRICELIST_FILE, 'pricelist-robux-via-payouts.png'],
-    ...(usernameOpen ? [[PRICELIST_USERNAME_FILE, 'pricelist-robux-via-username.png']] : []),
+    [PRICELIST_FILE, 'pricelist-robux-2kuli.png'],
   ].filter(([f]) => existsSync(f)).map(([attachment, name]) => ({ attachment, name }))
   const lines = []
   const next = { ...lastAll }
@@ -914,15 +912,13 @@ async function closeTicket(interaction) {
 // Pricelist per metode: [jumlah Robux, harga Rp]
 const ROBUX_AMOUNTS = [50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 1000, 1500, 2000, 3000, 4000, 5000, 7500, 10000, 20000, 30000, 40000, 50000]
 const PRICES = {
-  // Via Payouts: Rp14.250 per 100 Robux (Rp142,5/Robux; semua jumlah kelipatan 50 jadi hasilnya bulat)
-  payout: ROBUX_AMOUNTS.map((r) => [r, (r * 14250) / 100]),
-  username: [[50, 7750], [100, 15500], [150, 23250], [200, 31000], [250, 38750], [300, 46500], [350, 54250], [400, 62000],
-    [450, 69750], [500, 77500], [1000, 155000], [1500, 232500], [2000, 310000], [3000, 465000], [4000, 620000],
-    [5000, 775000], [7500, 1162500], [10000, 1550000], [20000, 3100000], [30000, 4650000], [40000, 6200000], [50000, 7750000]],
+  // Via Payouts: Rp13.250 per 100 Robux, Via Username: Rp14.250 per 100 Robux (semua jumlah kelipatan 50 jadi hasilnya bulat)
+  payout: ROBUX_AMOUNTS.map((r) => [r, (r * 13250) / 100]),
+  username: ROBUX_AMOUNTS.map((r) => [r, (r * 14250) / 100]),
 }
 const basePrice = (robux, via = 'payout') => (PRICES[via] || PRICES.payout).find(([r]) => r === Number(robux))?.[1] ?? null
 const discounted = (price, pct) => (price == null || !pct ? price : Math.round((price * (100 - pct)) / 100))
-/** "~~Rp14.250~~ **Rp12.825**" kalau ada diskon */
+/** "~~Rp13.250~~ **Rp11.925**" kalau ada diskon */
 const priceText = (price, pct, bold = true) => (pct
   ? `~~${rupiah(price)}~~ **${rupiah(discounted(price, pct))}**`
   : bold ? `**${rupiah(price)}**` : rupiah(price))

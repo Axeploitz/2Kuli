@@ -3,7 +3,7 @@ import { digits, num, rupiah, today } from '../lib/format'
 import { CODE_RE, DAY_MS } from '../lib/promos'
 
 const EXAMPLE_ROBUX = 1000
-const EXAMPLE_PRICE = 142500 // R$ 1.000 Via Payouts
+const EXAMPLE_PRICE = 132500 // R$ 1.000 Via Payouts
 
 const dateOf = (iso) => new Date(iso).toLocaleDateString('en-CA', { timeZone: 'Asia/Jakarta' })
 const fmtLong = (d) => d.toLocaleString('id-ID', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })

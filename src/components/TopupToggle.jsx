@@ -14,7 +14,7 @@ const KINDS = {
   username: {
     key: 'topup_username_open',
     label: '👤 Topup Via Username',
-    confirmOpen: 'Buka topup Via Username? (sama dengan /bukausn)\nTombol "Topup Via Username" di panel #ticket-topup aktif lagi dan pricelist Via Username ikut tampil.',
+    confirmOpen: 'Buka topup Via Username? (sama dengan /bukausn)\nTombol "Topup Via Username" di panel #ticket-topup aktif lagi.',
     confirmClose: 'Tutup topup Via Username? (sama dengan /tutupusn)\nTombol Via Username di panel #ticket-topup dinonaktifkan. Via Payouts tetap buka.\nBuyer yang sedang mengisi form Via Username tidak bisa melanjutkan; tiket yang sudah terbuka tetap berjalan.',
   },
 }

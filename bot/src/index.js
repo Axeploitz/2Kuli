@@ -1,5 +1,5 @@
 import {
-  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, EmbedBuilder, Events,
+  ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, DefaultRestOptions, EmbedBuilder, Events,
   StringSelectMenuBuilder, LabelBuilder,
   GatewayIntentBits, MessageFlags, SnowflakeUtil, ModalBuilder, OAuth2Scopes, PermissionFlagsBits,
   SlashCommandBuilder, TextInputBuilder, TextInputStyle,
@@ -118,7 +118,29 @@ const commands = [
 // GuildMessages + MessageContent: supaya bot bisa melihat screenshot bukti transfer yang dikirim buyer
 // enforceNonce: setiap pesan bot diberi nonce unik, jadi kalau discord.js mengirim ulang karena Discord lambat (>15 dtk),
 // pesan yang sama tidak terkirim dua kali
-const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent], enforceNonce: true })
+//
+// Koneksi VPS ke Discord kadang putus sesaat ("Connect Timeout Error"). discord.js tidak mengulang error ini,
+// jadi semua request ke Discord dibungkus: kalau koneksinya GAGAL TERSAMBUNG (request belum terkirim sama sekali,
+// jadi aman dari pesan dobel), dicoba lagi sampai 3x dengan jeda 1, 2, 4 detik.
+const CONNECT_ERRORS = new Set(['UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'EAI_AGAIN', 'ENOTFOUND'])
+async function makeRequestWithRetry(url, init) {
+  for (let i = 1; ; i++) {
+    try {
+      return await DefaultRestOptions.makeRequest(url, init)
+    } catch (err) {
+      const code = err?.code || err?.cause?.code
+      if (!CONNECT_ERRORS.has(code) || i > 3 || init.signal?.aborted) throw err
+      console.warn(`Koneksi ke Discord gagal (${code}), coba lagi ke-${i}…`)
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** (i - 1)))
+    }
+  }
+}
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent],
+  enforceNonce: true,
+  // 30 dtk per request (default 15) supaya masih ada waktu untuk coba ulang koneksi
+  rest: { makeRequest: makeRequestWithRetry, timeout: 30_000 },
+})
 
 async function registerCommands(guild) {
   await guild.commands.set(commands.map((cmd) => cmd.toJSON()))
@@ -1712,41 +1734,71 @@ async function handleTesti(interaction) {
     return interaction.showModal(modal)
   }
   if (action === 'submit' && interaction.isModalSubmit()) {
-    await interaction.deferUpdate()
+    // Discord hanya memberi 3 detik; kalau koneksi lambat interaksinya kedaluwarsa, testimoni tetap diproses
+    await interaction.deferUpdate().catch((e) => { if (e.code !== 10062) console.warn('Testi deferUpdate gagal:', e.message) })
+    // finishTesti mengulang sendiri kalau gagal; error tidak dilempar supaya pesan rating tidak tertimpa pesan error
     return finishTesti(interaction.channel, rating, interaction.fields.getTextInputValue('message').trim(), false)
   }
 }
 
+const TESTI_RETRY_S = [15, 30, 60, 120, 300] // jeda coba ulang kalau kirim testimoni gagal (koneksi putus, dll)
+
 async function finishTesti(channel, rating, message, auto) {
   const state = pendingTesti.get(channel.id)
-  if (!state || state.done) return
-  state.done = true
+  if (!state || state.done || state.finishing) return
+  state.finishing = true
   clearTimeout(state.timer)
-  pendingTesti.delete(channel.id)
+  try {
+    await completeTesti(channel, state, rating, message, auto)
+    state.done = true
+    pendingTesti.delete(channel.id)
+  } catch (err) {
+    // Gagal di tengah jalan: coba lagi otomatis (testimoni yang sudah terkirim tidak dikirim ulang)
+    const wait = TESTI_RETRY_S[state.retries || 0]
+    state.retries = (state.retries || 0) + 1
+    console.error(`Testimoni #${channel.name} gagal (${err.message}).`, wait ? `Coba lagi dalam ${wait} detik.` : 'Berhenti mencoba.')
+    if (wait) {
+      const lang = ticketLang(channel)
+      state.timer = setTimeout(() => withLang(lang, () => finishTesti(channel, rating, message, auto)).catch(console.error), wait * 1000)
+    }
+  } finally {
+    state.finishing = false
+  }
+}
 
+/** Langkah-langkah testimoni; tiap langkah yang sudah berhasil dicatat di state supaya coba ulang tidak mengulanginya */
+async function completeTesti(channel, state, rating, message, auto) {
   const buyer = await client.users.fetch(state.buyerId).catch(() => null)
   const name = buyer?.globalName || buyer?.username || 'Buyer'
 
   // Kirim ke #testimoni (publik): username Discord, bintang, jumlah Robux
   const target = await testimoniChannel(channel.guild)
-  // Testimoni memakai bahasa yang dipilih buyer di tiketnya (bukan dua bahasa sekaligus)
-  await withLang(ticketLang(channel), () => postTestimonial(target, buyer, name, state, rating, message, auto))
-  testiPosted.add(channel.id)
+  if (!state.posted) {
+    // Testimoni memakai bahasa yang dipilih buyer di tiketnya (bukan dua bahasa sekaligus)
+    await withLang(ticketLang(channel), () => postTestimonial(target, buyer, name, state, rating, message, auto))
+    state.posted = true
+    testiPosted.add(channel.id)
+  }
 
   // Tutup tombol rating di tiket
-  const prompt = await channel.messages.fetch(state.messageId).catch(() => null)
-  if (prompt) {
-    await prompt.edit({
-      embeds: [EmbedBuilder.from(prompt.embeds[0]).setColor(GREEN).setTitle(`${L('Terima kasih!', 'Thank you!')} Rating ${stars(rating)}`)
-        .setDescription(biLines([
-          ...(auto ? [`Rating otomatis terisi karena tidak ada respon dalam ${TESTI_TIMEOUT_MS / 60_000} menit.`] : []),
-          `Testimoni sudah tampil di ${target}. Sampai jumpa lagi 💛`,
-        ], [
-          ...(auto ? [`The rating was set automatically because there was no response within ${TESTI_TIMEOUT_MS / 60_000} minutes.`] : []),
-          `Your testimonial is now shown in ${target}. See you again 💛`,
-        ]))],
-      components: [],
-    })
+  if (!state.promptClosed) {
+    const prompt = await channel.messages.fetch(state.messageId).catch((e) => (e.code === 10008 ? null : Promise.reject(e)))
+    if (prompt) {
+      await prompt.edit({
+        content: `<@${state.buyerId}>`,
+        embeds: [EmbedBuilder.from(prompt.embeds[0]).setColor(GREEN).setTitle(`${L('Terima kasih!', 'Thank you!')} Rating ${stars(rating)}`)
+          .setDescription(biLines([
+            ...(auto ? [`Rating otomatis terisi karena tidak ada respon dalam ${TESTI_TIMEOUT_MS / 60_000} menit.`] : []),
+            `Testimoni sudah tampil di ${target}. Sampai jumpa lagi 💛`,
+          ], [
+            ...(auto ? [`The rating was set automatically because there was no response within ${TESTI_TIMEOUT_MS / 60_000} minutes.`] : []),
+            `Your testimonial is now shown in ${target}. See you again 💛`,
+          ]))],
+        components: [],
+        allowedMentions: { parse: [] },
+      })
+    }
+    state.promptClosed = true
   }
 
   // Selesai → tutup tiket otomatis

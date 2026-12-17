@@ -377,7 +377,7 @@ function panelMessage(open = topupOpen) {
       .setLabel(usernameOpen ? 'Topup Via Username' : 'Via Username (tutup / closed)')
       .setStyle(usernameOpen ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(!usernameOpen),
-    new ButtonBuilder().setCustomId('ticket:open:payout').setLabel('Topup Via Payouts').setEmoji(VIA_EMOJI.payout).setStyle(ButtonStyle.Success),
+    new ButtonBuilder().setCustomId('ticket:open:payout').setLabel('Topup Via Username Payouts').setEmoji(VIA_EMOJI.payout).setStyle(ButtonStyle.Success),
   )
   return { embeds: [embed], components: [row] }
 }

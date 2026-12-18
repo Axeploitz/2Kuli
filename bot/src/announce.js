@@ -100,9 +100,6 @@ const CLOSE = {
   ],
 }
 
-/** Baris tebal di bawah judul pengumuman buka */
-export const PRICE_DROP = '**HARGA ROBUX SEDANG TURUN**'
-
 const POOLS = {
   id: {
     open: OPEN, close: CLOSE,
@@ -131,21 +128,24 @@ function choose(pool, last = {}) {
 export function announcement(kind, { ticket, testi, discount = 0, username = false, last } = {}) {
   const P = POOLS.id
   if (kind === 'open') {
-    const pool = P.open
-    const i = choose(pool, last)
     const content = [
-      `# ${pool.title[i.title]} @everyone`,
-      PRICE_DROP,
-      pool.intro[i.intro],
+      '# 🎮 **ROBUX READY, BISA DIKIRIM HARI INI!** @everyone',
       '',
-      pool.pitch[i.pitch],
+      '**Lagi pengen checkout gamepass incaran? Ini waktunya!** 👀💗',
+      '',
+      '🔥 **HARGA ROBUX LAGI TURUN!** Makin worth it buat nambah Robux tanpa bikin dompet menjerit!',
+      '',
+      '⚡ Proses cepat, harga bersahabat, dan siap dikirim hari ini!',
       ...(username ? ['', P.username] : []),
       ...(discount ? ['', P.discount(discount)] : []),
       '',
-      `${pool.order[i.order]}: ${ticket}`,
-      `${pool.testi[i.testi]}: ${testi}`,
+      `🎟️ **Yuk, langsung amankan Robux kamu di:** ${ticket}`,
+      '',
+      `💬 Masih ragu? Cek dulu review dari member lainnya di ${testi}`,
+      '',
+      '*Your next gamepass is closer than you think!* ✨',
     ].join('\n')
-    return { content, used: i }
+    return { content, used: last || {} }
   }
   const pool = P.close
   const i = choose(pool, last)

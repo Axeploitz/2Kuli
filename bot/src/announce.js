@@ -100,6 +100,9 @@ const CLOSE = {
   ],
 }
 
+/** Baris tebal di bawah judul pengumuman buka */
+export const PRICE_DROP = '**HARGA ROBUX SEDANG TURUN**'
+
 const POOLS = {
   id: {
     open: OPEN, close: CLOSE,
@@ -132,6 +135,7 @@ export function announcement(kind, { ticket, testi, discount = 0, username = fal
     const i = choose(pool, last)
     const content = [
       `# ${pool.title[i.title]} @everyone`,
+      PRICE_DROP,
       pool.intro[i.intro],
       '',
       pool.pitch[i.pitch],

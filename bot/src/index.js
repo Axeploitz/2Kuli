@@ -1,6 +1,6 @@
 import {
   ActionRowBuilder, ButtonBuilder, ButtonStyle, ChannelType, Client, DefaultRestOptions, EmbedBuilder, Events,
-  StringSelectMenuBuilder, LabelBuilder,
+  StringSelectMenuBuilder, LabelBuilder, TextDisplayBuilder,
   GatewayIntentBits, MessageFlags, SnowflakeUtil, ModalBuilder, OAuth2Scopes, PermissionFlagsBits,
   SlashCommandBuilder, TextInputBuilder, TextInputStyle,
 } from 'discord.js'
@@ -675,8 +675,8 @@ async function handleInteraction(interaction) {
       const [, action, arg] = interaction.customId.split(':')
       if (action === 'open') return await startTicket(interaction, arg === 'username' ? 'username' : 'payout')
       if (action === 'retry') {
-        const [, , , lang, username] = interaction.customId.split(':')
-        return await startTicket(interaction, arg === 'username' ? 'username' : 'payout', { lang, username })
+        const [, , , lang, username, reason, code] = interaction.customId.split(':')
+        return await startTicket(interaction, arg === 'username' ? 'username' : 'payout', { lang, username, reason, code })
       }
       if (action === 'username') return await askUsername(interaction)
       if (action === 'recheck') return await recheck(interaction, arg)
@@ -754,6 +754,12 @@ async function startTicket(interaction, via, prefill = {}) {
           )),
       promoLabel(),
     )
+  // Dibuka ulang setelah kode salah: alert merah di bawah kolom kode (kolom kode sudah dikosongkan)
+  if (prefill.code) {
+    const reason = (PROMO_REASON[prefill.reason] || PROMO_REASON.not_found)[prefill.lang === 'en' ? 1 : 0]
+    modal.addTextDisplayComponents(new TextDisplayBuilder().setContent('```diff\n- ' +
+      (prefill.lang === 'en' ? `❌ Code ${prefill.code}: ${reason} Leave it empty or enter a valid code.` : `❌ Kode ${prefill.code}: ${reason} Kosongkan atau isi kode yang benar.`) + '\n```'))
+  }
   return interaction.showModal(modal)
 }
 
@@ -823,7 +829,7 @@ async function createTicketIn(interaction, via, lang, promoCode = '') {
           'Your ticket was **not created**. Click **Try again**: your username & language are filled in and the code field is cleared. Enter a valid code, or leave it empty to buy without one.',
         ]))],
       components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`ticket:retry:${via}:${lang}:${roblox.name}`).setLabel(L('Coba lagi', 'Try again')).setStyle(ButtonStyle.Primary).setEmoji('🔁'),
+        new ButtonBuilder().setCustomId(`ticket:retry:${via}:${lang}:${roblox.name}:${promo.reason || 'not_found'}:${(promo.code || promoCode).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 20) || '?'}`).setLabel(L('Coba lagi', 'Try again')).setStyle(ButtonStyle.Primary).setEmoji('🔁'),
       )],
     })
     return autoDismiss(interaction, 120_000)

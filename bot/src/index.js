@@ -674,6 +674,10 @@ async function handleInteraction(interaction) {
     if (interaction.isButton()) {
       const [, action, arg] = interaction.customId.split(':')
       if (action === 'open') return await startTicket(interaction, arg === 'username' ? 'username' : 'payout')
+      if (action === 'retry') {
+        const [, , , lang, username] = interaction.customId.split(':')
+        return await startTicket(interaction, arg === 'username' ? 'username' : 'payout', { lang, username })
+      }
       if (action === 'username') return await askUsername(interaction)
       if (action === 'recheck') return await recheck(interaction, arg)
       if (action === 'close') return await confirmClose(interaction)
@@ -715,7 +719,7 @@ const usernameInput = () => new ActionRowBuilder().addComponents(
 )
 
 /** Klik tombol topup di panel → langsung popup username (harus < 3 detik, jadi tanpa request lain) */
-async function startTicket(interaction, via) {
+async function startTicket(interaction, via, prefill = {}) {
   if (via === 'username' && !usernameOpen) {
     await interaction.reply(ephemeral(bi('👤 Topup **Via Username** sedang **tutup** (stock terbatas). Untuk sementara silakan pakai **Via Payouts**.',
       '👤 Topup **Via Username** is **closed** (limited stock). Please use **Via Payouts** for now.')))
@@ -730,21 +734,23 @@ async function startTicket(interaction, via) {
     await interaction.reply(ephemeral(bi(`Kamu masih punya tiket yang terbuka: ${existing}`, `You still have an open ticket: ${existing}`)))
     return autoDismiss(interaction, 15_000)
   }
+  const usernameField = new TextInputBuilder().setCustomId('username').setPlaceholder('contoh / e.g. lauserkd')
+    .setStyle(TextInputStyle.Short).setMinLength(3).setMaxLength(20).setRequired(true)
+  if (prefill.username) usernameField.setValue(prefill.username)
   const modal = new ModalBuilder().setCustomId(`ticket:start:${via}`).setTitle(`Topup ${VIA_LABEL[via]}`)
     .addLabelComponents(
       new LabelBuilder()
         .setLabel('Username Roblox')
         .setDescription('Bukan display name / Not your display name')
-        .setTextInputComponent(new TextInputBuilder().setCustomId('username').setPlaceholder('contoh / e.g. lauserkd')
-          .setStyle(TextInputStyle.Short).setMinLength(3).setMaxLength(20).setRequired(true)),
+        .setTextInputComponent(usernameField),
       new LabelBuilder()
         .setLabel('Bahasa layanan / Service language')
         .setDescription('Bahasa yang dipakai di tiket / Language used in your ticket')
         .setStringSelectMenuComponent(new StringSelectMenuBuilder().setCustomId('lang').setPlaceholder('Pilih bahasa / Choose language')
           .setRequired(true).setMinValues(1).setMaxValues(1)
           .addOptions(
-            { label: 'Bahasa Indonesia', value: 'id', emoji: '🇮🇩' },
-            { label: 'English', value: 'en', emoji: '🇬🇧' },
+            { label: 'Bahasa Indonesia', value: 'id', emoji: '🇮🇩', default: prefill.lang === 'id' },
+            { label: 'English', value: 'en', emoji: '🇬🇧', default: prefill.lang === 'en' },
           )),
       promoLabel(),
     )
@@ -803,9 +809,26 @@ async function createTicketIn(interaction, via, lang, promoCode = '') {
     return autoDismiss(interaction, 15_000)
   }
 
+  // Kode hanya bisa dipakai di popup ini. Kode salah / tidak bisa dipakai → tiket TIDAK dibuat;
+  // buyer klik "Coba lagi" → popup terbuka lagi dengan username & bahasa terisi, kode dikosongkan.
   const promo = promoCode ? await checkPromo(promoCode, user.id, null, roblox.id, await promoLimit(user.id)) : null
+  if (promo && !promo.ok) {
+    await interaction.editReply({
+      embeds: [new EmbedBuilder().setColor(RED).setTitle(L('❌ Kode tidak bisa dipakai', '❌ Code cannot be used'))
+        .setDescription(biLines([
+          `Kode **${promo.code || promoCode}**: ${promoReason(promo.reason)}`,
+          'Tiket **belum dibuat**. Klik **Coba lagi**: username & bahasa sudah terisi, kolom kode sudah dikosongkan. Isi kode yang benar, atau biarkan kosong untuk beli tanpa kode.',
+        ], [
+          `Code **${promo.code || promoCode}**: ${promoReason(promo.reason)}`,
+          'Your ticket was **not created**. Click **Try again**: your username & language are filled in and the code field is cleared. Enter a valid code, or leave it empty to buy without one.',
+        ]))],
+      components: [new ActionRowBuilder().addComponents(
+        new ButtonBuilder().setCustomId(`ticket:retry:${via}:${lang}:${roblox.name}`).setLabel(L('Coba lagi', 'Try again')).setStyle(ButtonStyle.Primary).setEmoji('🔁'),
+      )],
+    })
+    return autoDismiss(interaction, 120_000)
+  }
   await openTicketChannel(interaction, roblox, via, lang, promo)
-  await alertUsedPromo(interaction, promo)
 }
 
 async function openTicketChannel(interaction, roblox, via, lang, promo = null) {
@@ -970,7 +993,7 @@ const priceText = (price, pct, bold = true) => (pct
 const rupiah = (n) => 'Rp' + n.toLocaleString('id-ID')
 
 // ---------- Kode diskon / voucher ----------
-// Buyer mengisi kode di popup (di bawah pilihan bahasa) atau lewat tombol 🎟️ di langkah 1 / 2.
+// Buyer hanya bisa mengisi kode di popup buat tiket (di bawah pilihan bahasa). Kode salah → tiket tidak dibuat.
 // Kode yang dimasukkan dibawa di customId tombol (tahan restart), kuota baru diambil saat klik Payment,
 // lalu kode + nilainya dikunci di topic tiket: "promo:KODE:p:10" (persen) / "promo:KODE:a:5000" (Rupiah).
 // Tidak digabung dengan diskon pricelist: otomatis dipakai yang paling hemat.
@@ -1063,10 +1086,6 @@ function promoLabel(value = '') {
     .setTextInputComponent(input)
 }
 
-const promoButton = (robloxId, robloxName, robux, code) => new ButtonBuilder()
-  .setCustomId(`order:promo:${robloxId}:${robloxName}:${robux || 0}:${code || ''}`)
-  .setLabel(code ? L('Ganti kode', 'Change code') : L('Pakai kode diskon', 'Use promo code')).setStyle(ButtonStyle.Secondary).setEmoji('🎟️')
-
 const robuxText = (n) => `R$ ${n.toLocaleString('id-ID')}`
 
 /** Step 1: pilih jumlah Robux */
@@ -1088,7 +1107,7 @@ function orderSelectMessage(robloxId, robloxName, selected, via = 'payout', prom
       ...(selected ? [`${L('Pilihan sebelumnya', 'Previous choice')}: **${robuxText(selected)}**`] : []),
       ...(discountPct ? [`🏷️ ${L(`Sedang diskon **${discountPct}%**, harga di menu sudah termasuk diskon.`, `**${discountPct}% OFF** right now, menu prices already include the discount.`)}`] : []),
       ...promoLines(promo),
-      ...(filtered ? [`-# ${L(`Menu hanya menampilkan jumlah yang dapat potongan kode **${code}** (mulai ${robuxText(min)}). Mau jumlah lain? Kosongkan kode lewat tombol 🎟️.`, `The menu only shows amounts that get the **${code}** discount (from ${robuxText(min)}). Want another amount? Clear the code with the 🎟️ button.`)}`] : []),
+      ...(filtered ? [`-# ${L(`Menu hanya menampilkan jumlah yang dapat potongan kode **${code}** (mulai ${robuxText(min)}). Mau jumlah lain? Tutup tiket ini lalu buka tiket baru tanpa kode.`, `The menu only shows amounts that get the **${code}** discount (from ${robuxText(min)}). Want another amount? Close this ticket and open a new one without a code.`)}`] : []),
       '',
       bi('Pilih jumlah Robux dari menu di bawah.', 'Choose the Robux amount from the menu below.'),
     ].join('\n'))
@@ -1104,7 +1123,7 @@ function orderSelectMessage(robloxId, robloxName, selected, via = 'payout', prom
         emoji: '💎',
       }
     }))
-  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(menu), new ActionRowBuilder().addComponents(promoButton(robloxId, robloxName, 0, code))] }
+  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(menu)] }
 }
 
 /** Step 2: konfirmasi pesanan */
@@ -1130,7 +1149,6 @@ function orderConfirmMessage(robloxId, robloxName, robux, via = 'payout', promo 
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId(`order:edit:${robloxId}:${robloxName}:${robux}:${code}`).setLabel(L('Edit pesanan', 'Edit order')).setStyle(ButtonStyle.Primary).setEmoji('✏️'),
     new ButtonBuilder().setCustomId(`order:pay:${robloxId}:${robloxName}:${robux}:${code}`).setLabel('Payment').setStyle(ButtonStyle.Success).setEmoji('💳'),
-    promoButton(robloxId, robloxName, robux, code),
     new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
   )
   return { embeds: [embed], components: [row] }
@@ -1166,21 +1184,11 @@ async function handleOrder(interaction) {
     await interaction.editReply(orderSelectMessage(robloxId, robloxName, Number(robuxStr), via, promo))
     return alertUsedPromo(interaction, promo)
   }
-  if (action === 'promo' && interaction.isButton()) {
-    const modal = new ModalBuilder().setCustomId(`order:pcode:${robloxId}:${robloxName}:${robuxStr}`).setTitle(L('Kode diskon / voucher', 'Promo code'))
-      .addLabelComponents(promoLabel(codeArg || ''))
-    return interaction.showModal(modal)
-  }
-  if (action === 'pcode' && interaction.isModalSubmit()) {
-    const raw = interaction.fields.getTextInputValue('promo')?.trim() || ''
-    await interaction.deferUpdate()
-    const promo = raw ? await promoOf(raw) : null
-    const robux = Number(robuxStr)
-    const belowMin = promo?.ok && promo.min_robux && robux && robux < promo.min_robux
-    await interaction.editReply(robux && !belowMin
-      ? orderConfirmMessage(robloxId, robloxName, robux, via, promo)
-      : orderSelectMessage(robloxId, robloxName, robux || null, via, promo))
-    return alertUsedPromo(interaction, promo)
+  if (action === 'promo' || action === 'pcode') {
+    // Tombol 🎟️ dari pesan lama: kode sekarang hanya bisa diisi saat membuat tiket
+    await interaction.reply(ephemeral(bi('🎟️ Kode diskon hanya bisa diisi **saat membuat tiket**. Kalau mau pakai kode, tutup tiket ini lalu buka tiket baru dan isi kodenya di popup.',
+      '🎟️ Promo codes can only be entered **when creating a ticket**. To use a code, close this ticket and open a new one, then enter the code in the popup.')))
+    return autoDismiss(interaction, 20_000)
   }
   if (action === 'pay') {
     const robux = Number(robuxStr)

@@ -234,7 +234,7 @@ function deleteChannelLater(channel, ms, reason) {
 
 // ---------- Auto close tiket yang tidak ada aktivitas ----------
 // Aktivitas = pesan dari manusia atau klik tombol/menu di tiket (pesan bot tidak dihitung).
-// Tiket yang buyer-nya sudah klik "Sudah bayar" tidak pernah ditutup otomatis.
+// Tiket yang buyer-nya sudah kirim bukti bayar tidak pernah ditutup otomatis.
 const IDLE_CLOSE_MS = Number(process.env.IDLE_CLOSE_MINUTES || 15) * 60_000
 const IDLE_WARN_BEFORE_MS = 3 * 60_000
 const lastActivity = new Map() // channelId -> timestamp
@@ -319,6 +319,7 @@ async function warnIdle(channel, remainingMs) {
 client.on(Events.MessageCreate, (message) => {
   if (message.author.bot) return
   touchTicket(message.channel)
+  if (message.attachments.size) autoSubmitProof(message).catch((e) => console.error('Bukti bayar otomatis gagal:', e.message))
   const m = /^\/(?:diskon\s*(\d{1,3})\s*%?|(stopdiskon))$/i.exec(message.content.trim())
   if (m && message.inGuild()) textDiscountCommand(message, m[2] ? 0 : Number(m[1])).catch((e) => console.error('Perintah diskon gagal:', e.message))
 })
@@ -1270,26 +1271,22 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
     embed.setDescription(biLines([
       `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
       ready ? `1. Transfer **tepat ${total}** ke rekening di bawah` : '1. Owner akan mengirim detail rekening di channel ini',
-      '2. **Kirim screenshot bukti transfer** di channel ini',
-      '3. Klik tombol **Sudah bayar**',
+      '2. **Kirim screenshot bukti transfer** di channel ini, otomatis diteruskan ke owner untuk dicek',
     ], [
       `Order: **${robuxText(robux)}** for account **${robloxName}**`,
       ready ? `1. Transfer **exactly ${total}** to the account below` : '1. The owner will send the bank details in this channel',
-      '2. **Send a screenshot of your transfer receipt** in this channel',
-      '3. Click **I have paid**',
+      '2. **Send a screenshot of your transfer receipt** in this channel, it is forwarded to the owner automatically',
     ]))
   } else {
     const hasQris = existsSync(QRIS_FILE)
     embed.setDescription(biLines([
       `Pesanan: **${robuxText(robux)}** untuk akun **${robloxName}**`,
       hasQris ? `1. Scan **QRIS** di bawah dan bayar **tepat ${total}**` : '1. Owner akan mengirim QRIS di channel ini',
-      '2. **Kirim screenshot bukti pembayaran** di channel ini',
-      '3. Klik tombol **Sudah bayar**',
+      '2. **Kirim screenshot bukti pembayaran** di channel ini, otomatis diteruskan ke owner untuk dicek',
     ], [
       `Order: **${robuxText(robux)}** for account **${robloxName}**`,
       hasQris ? `1. Scan the **QRIS** below and pay **exactly ${total}**` : '1. The owner will send the QRIS in this channel',
-      '2. **Send a screenshot of your payment receipt** in this channel',
-      '3. Click **I have paid**',
+      '2. **Send a screenshot of your payment receipt** in this channel, it is forwarded to the owner automatically',
     ]))
     if (hasQris) {
       const qrisName = `qris${extname(QRIS_FILE) || '.png'}`
@@ -1298,10 +1295,7 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
     }
   }
 
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId(`pay:done:${ids}:${method}`).setLabel(L('Sudah bayar', 'I have paid')).setStyle(ButtonStyle.Success).setEmoji('✅'),
-    new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
-  )
+  const row = new ActionRowBuilder().addComponents(cancelPayButton(`${ids}:${method}`))
   return { embeds: [embed], components: [row, currencyRow(q.price)], files, attachments: [] }
 }
 
@@ -1355,6 +1349,72 @@ async function findProof(channel, buyerId, messageId) {
   return null
 }
 
+/** Tombol cancel di pesan pembayaran; data pesanan ikut disimpan supaya bukti yang diupload bisa langsung diproses */
+function cancelPayButton(data) {
+  return new ButtonBuilder().setCustomId(`order:cancel:${data}`).setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️')
+}
+
+/** Teruskan bukti bayar ke owner (pesan "Menunggu konfirmasi pembayaran" + tombol konfirmasi) */
+async function submitPayment(channel, { robloxId, robloxName, robux, method }, proof) {
+  const via = ticketVia(channel)
+  const q = quote(robux, via, { pct: lockedDiscount(channel), promo: lockedPromo(channel) })
+  const amount = q.price
+  const buyerId = ticketOwnerId(channel)
+  paidTickets.add(channel.id)
+  removeCloseButtons(channel).catch(() => {})
+  const embed = new EmbedBuilder()
+    .setColor(GOLD)
+    .setAuthor({ name: L('Menunggu konfirmasi pembayaran', 'Waiting for payment confirmation') })
+    .setTitle(`${robuxText(robux)} · ${rupiah(amount)}`)
+    .addFields(
+      { name: L('Akun Roblox', 'Roblox account'), value: robloxName, inline: true },
+      { name: 'Buyer', value: `<@${buyerId}>`, inline: true },
+      { name: L('Metode', 'Method'), value: methodLabel(method), inline: true },
+      { name: L('Bukti', 'Proof'), value: `[${L('Lihat screenshot', 'View screenshot')}](${proof.message.url})`, inline: true },
+    )
+    .setImage(proof.attachment.url)
+    .setDescription(biLines(
+      ['Buyer sudah melakukan pembayaran. Cek mutasi rekening, lalu konfirmasi.', 'Hanya Thalvior yang bisa mengonfirmasi.'],
+      ['The buyer has made the payment. Check the account statement, then confirm.', 'Only Thalvior can confirm.'],
+    ))
+  const ids = `${robloxId}:${robloxName}:${robux}:${proof.message.id}:${method}`
+  return channel.send({
+    content: `${ownerMentions()} ` + bi(`buyer **${robloxName}** sudah bayar **${rupiah(amount)}**. Mohon dicek ya.`, `buyer **${robloxName}** has paid **${rupiah(amount)}**. Please check.`),
+    allowedMentions: { users: OWNER_IDS },
+    embeds: [embed],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`pay:confirm:${ids}`).setLabel(L('Konfirmasi pembayaran', 'Confirm payment')).setStyle(ButtonStyle.Success).setEmoji('💰'),
+      new ButtonBuilder().setCustomId(`pay:reject:${ids}`).setLabel(L('Pembayaran tidak valid', 'Invalid payment')).setStyle(ButtonStyle.Danger),
+    )],
+  })
+}
+
+const proofLocks = new Set()
+/** Buyer upload gambar di tiket yang sedang menunggu bukti bayar → langsung diteruskan ke owner (tanpa klik "Sudah bayar") */
+async function autoSubmitProof(message) {
+  const channel = message.channel
+  if (!message.inGuild() || ticketOwnerId(channel) !== message.author.id) return
+  const attachment = message.attachments.find((a) => (a.contentType || '').startsWith('image/'))
+  if (!attachment || proofLocks.has(channel.id)) return
+  proofLocks.add(channel.id)
+  try {
+    const msgs = await channel.messages.fetch({ limit: 50 })
+    // Pesan pembayaran terbaru yang masih menunggu bukti: tombol cancel berisi data pesanan, atau tombol lama "Sudah bayar"
+    let pending = null
+    for (const m of msgs.values()) {
+      if (m.author.id !== client.user.id) continue
+      const id = m.components.flatMap((r) => r.components).map((c) => c.customId).find((c) => /^(order:cancel|pay:done):[^:]+:/.test(c || ''))
+      if (id) { pending = { message: m, id }; break }
+    }
+    if (!pending) return
+    const [, , robloxId, robloxName, robuxStr, method = 'qris'] = pending.id.split(':')
+    await pending.message.edit({ components: [] })
+    await withLang(ticketLang(channel), () => submitPayment(channel, { robloxId, robloxName, robux: Number(robuxStr), method }, { message, attachment }))
+  } finally {
+    proofLocks.delete(channel.id)
+  }
+}
+
 async function handlePayment(interaction) {
   const [, action, robloxId, robloxName, robuxStr, p5, p6] = interaction.customId.split(':')
   // done: p5 = metode · confirm/reject: p5 = ID pesan bukti, p6 = metode
@@ -1383,33 +1443,7 @@ async function handlePayment(interaction) {
       return autoDismiss(interaction, 20_000)
     }
     await interaction.update({ components: [] })
-    paidTickets.add(interaction.channel.id)
-    removeCloseButtons(interaction.channel).catch(() => {})
-    const embed = new EmbedBuilder()
-      .setColor(GOLD)
-      .setAuthor({ name: L('Menunggu konfirmasi pembayaran', 'Waiting for payment confirmation') })
-      .setTitle(`${robuxText(robux)} · ${rupiah(amount)}`)
-      .addFields(
-        { name: L('Akun Roblox', 'Roblox account'), value: robloxName, inline: true },
-        { name: 'Buyer', value: `<@${buyerId}>`, inline: true },
-        { name: L('Metode', 'Method'), value: methodLabel(method), inline: true },
-        { name: L('Bukti', 'Proof'), value: `[${L('Lihat screenshot', 'View screenshot')}](${proof.message.url})`, inline: true },
-      )
-      .setImage(proof.attachment.url)
-      .setDescription(biLines(
-        ['Buyer sudah melakukan pembayaran. Cek mutasi rekening, lalu konfirmasi.', 'Hanya Thalvior yang bisa mengonfirmasi.'],
-        ['The buyer has made the payment. Check the account statement, then confirm.', 'Only Thalvior can confirm.'],
-      ))
-    const ids = `${robloxId}:${robloxName}:${robux}:${proof.message.id}:${method}`
-    return interaction.channel.send({
-      content: `${ownerMentions()} ` + bi(`buyer **${robloxName}** sudah bayar **${rupiah(amount)}**. Mohon dicek ya.`, `buyer **${robloxName}** has paid **${rupiah(amount)}**. Please check.`),
-      allowedMentions: { users: OWNER_IDS },
-      embeds: [embed],
-      components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`pay:confirm:${ids}`).setLabel(L('Konfirmasi pembayaran', 'Confirm payment')).setStyle(ButtonStyle.Success).setEmoji('💰'),
-        new ButtonBuilder().setCustomId(`pay:reject:${ids}`).setLabel(L('Pembayaran tidak valid', 'Invalid payment')).setStyle(ButtonStyle.Danger),
-      )],
-    })
+    return submitPayment(interaction.channel, { robloxId, robloxName, robux, method }, proof)
   }
 
   // Konfirmasi / tolak: hanya thalviorr
@@ -1487,12 +1521,9 @@ async function handlePayment(interaction) {
     return interaction.channel.send({
       content: `<@${buyerId}>`,
       embeds: [new EmbedBuilder().setColor(RED).setTitle(L('Pembayaran belum terverifikasi', 'Payment not verified'))
-        .setDescription(bi(`Mohon maaf, pembayaran kamu belum bisa kami verifikasi. Pastikan nominal transfer **${rupiah(amount)}** sudah benar, kirim ulang screenshot bukti yang jelas, lalu klik **Sudah bayar** lagi.`,
-          `Sorry, we could not verify your payment yet. Make sure the amount paid is exactly **${rupiah(amount)}**, send a clear screenshot of your receipt again, then click **I have paid** again.`))],
-      components: [new ActionRowBuilder().addComponents(
-        new ButtonBuilder().setCustomId(`pay:done:${robloxId}:${robloxName}:${robux}:${method}`).setLabel(L('Sudah bayar', 'I have paid')).setStyle(ButtonStyle.Success).setEmoji('✅'),
-        new ButtonBuilder().setCustomId('order:cancel').setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️'),
-      )],
+        .setDescription(bi(`Mohon maaf, pembayaran kamu belum bisa kami verifikasi. Pastikan nominal transfer **${rupiah(amount)}** sudah benar, lalu kirim ulang screenshot bukti yang jelas di channel ini. Bukti baru otomatis diteruskan ke owner.`,
+          `Sorry, we could not verify your payment yet. Make sure the amount paid is exactly **${rupiah(amount)}**, then send a clear screenshot of your receipt again in this channel. It is forwarded to the owner automatically.`))],
+      components: [new ActionRowBuilder().addComponents(cancelPayButton(`${robloxId}:${robloxName}:${robux}:${method}`))],
     })
   }
 }

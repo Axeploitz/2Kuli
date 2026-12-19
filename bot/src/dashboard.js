@@ -475,3 +475,17 @@ export async function addMajestyMembers(rows) {
   const { error } = await supabase.from('saujana_majesty').upsert(rows, { onConflict: 'roblox_id', ignoreDuplicates: true })
   if (error) throw error
 }
+
+/** Owner menutup tiket: hapus transaksi tiket ini (+ foto bukti & pemakaian kode promo). true kalau ada yang dihapus. */
+export async function deleteTicketTransaction(ticketRef) {
+  if (!dashboardEnabled) return false
+  const { error: pErr } = await supabase.from('promo_redemptions').delete().eq('ticket_ref', ticketRef)
+  if (pErr && !promoTableMissing(pErr)) console.error('Hapus pemakaian kode promo gagal:', pErr.message)
+  const { data: row, error } = await supabase.from('robux_transactions').select('id, proof_path').eq('source_ref', ticketRef).maybeSingle()
+  if (error) throw error
+  if (!row) return false
+  const { error: dErr } = await supabase.from('robux_transactions').delete().eq('id', row.id)
+  if (dErr) throw dErr
+  if (row.proof_path) await supabase.storage.from(BUCKET).remove([row.proof_path]).catch(() => {})
+  return true
+}

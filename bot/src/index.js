@@ -18,7 +18,7 @@ import { initSaujana } from './saujana.js'
 import { handleTopSpenderInteraction, initTopSpender, refreshTopSpender, repostTopSpender, spenderRank } from './topspender.js'
 import {
   dashboardEnabled, dashboardNameById, getSetting, getTransactionByRef, markProcessed, recordTransaction, setSetting, watchSettings, watchTransactions,
-  checkPromo, confirmPromo, listReservedPromoRefs, redeemPromo, releasePromo,
+  checkPromo, confirmPromo, deleteTicketTransaction, listReservedPromoRefs, redeemPromo, releasePromo,
 } from './dashboard.js'
 
 // ---------- Konfigurasi ----------
@@ -36,6 +36,7 @@ if (!DISCORD_TOKEN || !GUILD_ID) {
 
 const GOLD = 0xc9a24a
 const GREEN = 0x3fb950
+const GREY = 0x6e7681
 const RED = 0xe5534b
 const TOPIC_PREFIX = 'Tiket topup · uid:'
 const VIA_LABEL = { payout: 'Via Payouts', username: 'Via Username' }
@@ -1368,6 +1369,9 @@ function cancelPayButton(data) {
   return new ButtonBuilder().setCustomId(`order:cancel:${data}`).setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️')
 }
 
+/** Tombol owner: tutup tiket + hapus transaksinya dari data */
+const ownerCloseButton = () => new ButtonBuilder().setCustomId('pay:close').setLabel(L('Close ticket', 'Close ticket')).setStyle(ButtonStyle.Secondary).setEmoji('🔒')
+
 /** Teruskan bukti bayar ke owner (pesan "Menunggu konfirmasi pembayaran" + tombol konfirmasi) */
 async function submitPayment(channel, { robloxId, robloxName, robux, method }, proof) {
   const via = ticketVia(channel)
@@ -1399,6 +1403,7 @@ async function submitPayment(channel, { robloxId, robloxName, robux, method }, p
     components: [new ActionRowBuilder().addComponents(
       new ButtonBuilder().setCustomId(`pay:confirm:${ids}`).setLabel(L('Konfirmasi pembayaran', 'Confirm payment')).setStyle(ButtonStyle.Success).setEmoji('💰'),
       new ButtonBuilder().setCustomId(`pay:reject:${ids}`).setLabel(L('Pembayaran tidak valid', 'Invalid payment')).setStyle(ButtonStyle.Danger),
+      ownerCloseButton(),
     )],
   })
 }
@@ -1417,12 +1422,24 @@ async function autoSubmitProof(message) {
     let pending = null
     for (const m of msgs.values()) {
       if (m.author.id !== client.user.id) continue
-      const id = m.components.flatMap((r) => r.components).map((c) => c.customId).find((c) => /^(order:cancel|pay:done):[^:]+:/.test(c || ''))
+      const id = m.components.flatMap((r) => r.components).map((c) => c.customId).find((c) => /^(order:cancel|pay:done|pay:confirm):[^:]+:/.test(c || ''))
       if (id) { pending = { message: m, id }; break }
     }
     if (!pending) return
-    const [, , robloxId, robloxName, robuxStr, method = 'qris'] = pending.id.split(':')
-    await pending.message.edit({ components: [] })
+    const parts = pending.id.split(':')
+    if (parts[1] === 'confirm') {
+      // Bukti baru saat masih menunggu konfirmasi → pesan lama ditandai diganti, kirim ulang dengan gambar baru
+      parts.splice(5, 1) // buang ID pesan bukti lama
+      const old = pending.message.embeds[0]
+      await pending.message.edit({
+        content: '',
+        embeds: old ? [EmbedBuilder.from(old).setColor(GREY).setAuthor({ name: L('Bukti diganti dengan yang baru ⤵️', 'Proof replaced with a newer one ⤵️') })] : [],
+        components: [],
+      })
+    } else {
+      await pending.message.edit({ components: [] })
+    }
+    const [, , robloxId, robloxName, robuxStr, method = 'qris'] = parts
     await withLang(ticketLang(channel), () => submitPayment(channel, { robloxId, robloxName, robux: Number(robuxStr), method }, { message, attachment }))
   } finally {
     proofLocks.delete(channel.id)
@@ -1458,6 +1475,37 @@ async function handlePayment(interaction) {
     }
     await interaction.update({ components: [] })
     return submitPayment(interaction.channel, { robloxId, robloxName, robux, method }, proof)
+  }
+
+  // Owner: tutup tiket + hapus transaksi tiket ini dari data
+  if (action === 'close' || action === 'closeyes') {
+    if (!OWNER_IDS.includes(interaction.user.id) && !PAYMENT_VERIFIER_IDS.includes(interaction.user.id)) {
+      return interaction.reply(ephemeral(bi('🔒 Hanya owner yang bisa menutup tiket ini.', '🔒 Only owners can close this ticket.')))
+    }
+    if (action === 'close') {
+      return interaction.reply({
+        content: bi('Tutup tiket ini? Transaksinya (kalau sudah tercatat) **dihapus dari data** dan kode promo yang dipakai dikembalikan.',
+          'Close this ticket? Its transaction (if recorded) is **deleted from the data** and any promo code used is released.'),
+        components: [new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId('pay:closeyes').setLabel(L('Ya, tutup & hapus', 'Yes, close & delete')).setStyle(ButtonStyle.Danger),
+          new ButtonBuilder().setCustomId('ticket:close-no').setLabel(L('Batal', 'Cancel')).setStyle(ButtonStyle.Secondary),
+        )],
+        flags: MessageFlags.Ephemeral,
+      })
+    }
+    await interaction.update({ content: bi('Menutup tiket…', 'Closing ticket…'), components: [] })
+    let deleted = false
+    try {
+      deleted = await deleteTicketTransaction(`discord:${interaction.channel.id}`)
+    } catch (e) {
+      console.error('Hapus transaksi tiket gagal:', e.message)
+      return interaction.editReply(`❌ Gagal menghapus transaksi: ${e.message}
+Tiket TIDAK ditutup, coba lagi.`)
+    }
+    if (deleted) refreshTopSpender()
+    await interaction.channel.send(bi(`🔒 Tiket ditutup oleh ${interaction.user}${deleted ? ', transaksinya sudah dihapus dari data' : ''}. Channel dihapus dalam 5 detik.`,
+      `Ticket closed by ${interaction.user}${deleted ? ', its transaction was deleted from the data' : ''}. The channel will be deleted in 5 seconds.`))
+    return deleteChannelLater(interaction.channel, 5000, `Tiket ditutup owner ${interaction.user.tag}`)
   }
 
   // Konfirmasi / tolak: hanya thalviorr
@@ -1498,7 +1546,7 @@ async function handlePayment(interaction) {
           ? bi('Transaksi ini sudah tercatat sebelumnya di dashboard.', 'This transaction was already recorded on the dashboard.')
           : bi(`Tercatat otomatis di dashboard website${result.proofSaved ? ' (dengan foto bukti)' : ' (foto bukti gagal disimpan)'}.`,
             `Recorded automatically on the website dashboard${result.proofSaved ? ' (with proof image)' : ' (proof image failed to save)'}.`)))
-    await interaction.editReply({ embeds: [done], components: [], content: '' })
+    await interaction.editReply({ embeds: [done], components: [new ActionRowBuilder().addComponents(ownerCloseButton())], content: '' })
     if (!result.duplicate) refreshTopSpender()
     if (q.promo) await confirmPromo(`discord:${interaction.channel.id}`, result.row.id)
 
@@ -1531,7 +1579,7 @@ async function handlePayment(interaction) {
       .setColor(RED)
       .setAuthor({ name: L('Pembayaran tidak valid ❌', 'Invalid payment ❌') })
       .setDescription(`${L('Ditolak oleh', 'Rejected by')} ${interaction.user} · ${new Date().toLocaleString('id-ID', { timeZone: 'Asia/Jakarta' })} WIB`)
-    await interaction.update({ embeds: [rejected], components: [], content: '' })
+    await interaction.update({ embeds: [rejected], components: [new ActionRowBuilder().addComponents(ownerCloseButton())], content: '' })
     return interaction.channel.send({
       content: `<@${buyerId}>`,
       embeds: [new EmbedBuilder().setColor(RED).setTitle(L('Pembayaran belum terverifikasi', 'Payment not verified'))

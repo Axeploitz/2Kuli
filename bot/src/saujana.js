@@ -465,5 +465,9 @@ export async function initSaujana(discordClient, gid) {
       await handle({ ...row, status: 'resolve' })
     } else await handle(row)
   }
+  // Cadangan kalau realtime Supabase putus diam-diam: cek antrian berkala (klaim atomik, jadi tidak dobel)
+  setInterval(async () => {
+    for (const row of await listWaitingSaujana().catch(() => [])) if (!['sending', 'resolving'].includes(row.status)) handle(row)
+  }, 30_000)
   console.log('🏆 Top Spender Saujana dari website aktif (#top-spender-saujana)')
 }

@@ -68,5 +68,9 @@ export async function initBroadcast(discordClient, ids) {
       await updateAnnouncement(row.id, { status: 'failed', error: 'Bot restart saat mengirim. Cek channel Discord, lalu kirim ulang kalau perlu.' }).catch(() => {})
     } else await handle(row)
   }
+  // Cadangan kalau realtime Supabase putus diam-diam: cek antrian berkala (klaim atomik, jadi tidak dobel)
+  setInterval(async () => {
+    for (const row of await listWaitingAnnouncements().catch(() => [])) if (!['sending'].includes(row.status)) handle(row)
+  }, 30_000)
   console.log('📣 Announce dari website aktif (#indo-chat & #cek-topup)')
 }

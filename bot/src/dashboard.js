@@ -362,19 +362,39 @@ export async function setSetting(key, value) {
 }
 
 /** onChange(key, value) setiap pengaturan berubah dari website */
+// Kunci yang juga dicek berkala (cadangan kalau realtime Supabase putus diam-diam)
+const POLLED_SETTINGS = ['topup_open', 'topup_username_open', 'topup_discount']
 export function watchSettings(onChange) {
   if (!dashboardEnabled) return
+  const seen = new Map() // key -> JSON nilai terakhir yang sudah diproses
+  const emit = (key, value) => {
+    const json = JSON.stringify(value)
+    if (seen.get(key) === json) return
+    seen.set(key, json)
+    Promise.resolve(onChange(key, value)).catch((e) => console.error('Sync pengaturan gagal:', e.message))
+  }
   supabase
     .channel('bot-app-settings')
     .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, (payload) => {
-      if (payload.new?.key) Promise.resolve(onChange(payload.new.key, payload.new.value)).catch((e) => console.error('Sync pengaturan gagal:', e.message))
+      if (payload.new?.key) emit(payload.new.key, payload.new.value)
     })
-    .subscribe()
+    .subscribe((status, err) => {
+      if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') console.warn('⚠️  Realtime pengaturan:', status, err?.message || '')
+    })
+  const poll = async (seed) => {
+    const { data, error } = await supabase.from('app_settings').select('key, value').in('key', POLLED_SETTINGS)
+    if (error) return console.warn('Cek pengaturan berkala gagal:', error.message)
+    for (const { key, value } of data) {
+      if (seed) seen.set(key, JSON.stringify(value))
+      else if (seen.get(key) !== JSON.stringify(value)) {
+        console.log(`🔄 Perubahan ${key} ketahuan dari cek berkala (realtime tidak mengabari)`)
+        emit(key, value)
+      }
+    }
+  }
+  poll(true).catch(() => {})
+  setInterval(() => poll(false).catch((e) => console.warn('Cek pengaturan berkala gagal:', e.message)), 15_000)
 }
-
-// ---------- Pengumuman dari website (menu Announce) ----------
-
-/** Pantau tabel announcements (insert/update) */
 export function watchAnnouncements(onChange) {
   if (!dashboardEnabled) return
   supabase

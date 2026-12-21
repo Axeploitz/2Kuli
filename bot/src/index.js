@@ -1900,6 +1900,41 @@ async function completeTesti(channel, state, rating, message, auto) {
   deleteChannelLater(channel, TICKET_CLOSE_AFTER_TESTI_S * 1000, 'Pesanan selesai (testimoni terkirim)')
 }
 
+// Pesan testimoni otomatis (buyer tidak mengisi rating dalam batas waktu): dipilih acak
+const AUTO_TESTI = {
+  id: [
+    'Cepet banget, Robux langsung masuk!',
+    'Fast dan terpercaya, mantap!',
+    'Bakal repeat order lagi nih.',
+    'Pelayanannya oke, admin ramah.',
+    'Proses cepat, harga bersahabat 👍',
+    'Amanah, recommended banget!',
+    'Gak pake lama, langsung beres.',
+    'Trusted seller, aman banget.',
+    'Mantap, udah langganan di sini.',
+    'Robux masuk dengan aman, makasih min!',
+    'Adminnya fast respon, puas!',
+    'Murah, cepat, dan aman. Top!',
+    'Recommended buat yang mau topup Robux.',
+    'Prosesnya gampang, gak ribet.',
+    'Pokoknya the best, next order lagi!',
+  ],
+  en: [
+    'Super fast, Robux arrived right away!',
+    'Fast and trustworthy, great service!',
+    'Will definitely order again.',
+    'Great service, friendly admin.',
+    'Quick process and fair price 👍',
+    'Legit and highly recommended!',
+    'Smooth and hassle-free.',
+    'Trusted seller, very safe.',
+    'Robux delivered safely, thanks!',
+    'Fast response from the admin, satisfied!',
+    'Cheap, fast and safe. Top!',
+    'The best, will come back for more!',
+  ],
+}
+
 async function postTestimonial(target, buyer, name, state, rating, message, auto) {
   const embed = new EmbedBuilder()
     .setColor(GOLD)
@@ -1908,8 +1943,10 @@ async function postTestimonial(target, buyer, name, state, rating, message, auto
     .addFields({ name: L('Membeli', 'Purchased'), value: state.robux ? `**${robuxText(state.robux)}**` : '–', inline: true })
     .setTimestamp(new Date())
   if (message) embed.setDescription(`“${message}”`)
-  else if (auto) embed.setDescription(bi('✅ Pesanan selesai dan Robux sudah dikirim. Terima kasih sudah order di 2Kuli!', '✅ Order completed and Robux delivered. Thank you for ordering at 2Kuli!'))
-  if (auto) embed.setFooter({ text: L('Rating otomatis', 'Auto rating') })
+  else if (auto) {
+    const list = curLang() === 'en' ? AUTO_TESTI.en : AUTO_TESTI.id
+    embed.setDescription(`“${list[Math.floor(Math.random() * list.length)]}”`)
+  }
   // nonce + enforceNonce: kalau Discord lambat (>15 dtk) dan discord.js mengirim ulang, Discord mengembalikan pesan
   // yang sudah ada, bukan membuat testimoni baru (dulu ini penyebab testimoni dobel berjarak 15 detik)
   await target.send({ content: '@everyone', embeds: [embed], allowedMentions: { parse: ['everyone'] }, nonce: state.nonce, enforceNonce: true })

@@ -1062,10 +1062,10 @@ async function alertUsedPromo(interaction, promo) {
   await interaction.followUp({ embeds: [embed], flags: MessageFlags.Ephemeral }).catch(() => {})
 }
 const lockedPromo = (channel) => {
-  const m = /promo:([A-Z0-9_-]{3,20}):(p|a):(\d+)/.exec(channel?.topic || '')
-  return m ? { code: m[1], kind: m[2] === 'p' ? 'percent' : 'amount', value: Number(m[3]) } : null
+  const m = /promo:([A-Z0-9_-]{3,20}):(p|a):(\d+)(?::m(\d+))?/.exec(channel?.topic || '')
+  return m ? { code: m[1], kind: m[2] === 'p' ? 'percent' : 'amount', value: Number(m[3]), min_robux: m[4] ? Number(m[4]) : null } : null
 }
-const promoToken = (p) => `promo:${p.code}:${p.kind === 'percent' ? 'p' : 'a'}:${p.value}`
+const promoToken = (p) => `promo:${p.code}:${p.kind === 'percent' ? 'p' : 'a'}:${p.value}${p.min_robux ? `:m${p.min_robux}` : ''}`
 
 /** Harga akhir. deal = { pct, promo }. Diskon pricelist & kode tidak digabung: dipakai yang paling hemat.
  *  Kode dengan minimal pembelian (promo.min_robux) tidak berlaku kalau jumlah Robux di bawahnya (belowMin). */
@@ -1326,7 +1326,10 @@ function paymentDetailMessage(method, robloxId, robloxName, robux, via = 'payout
     }
   }
 
-  const row = new ActionRowBuilder().addComponents(cancelPayButton(`${ids}:${method}`))
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId(`pay:change:${ids}:${method}`).setLabel(L('Ubah jumlah Robux', 'Change Robux amount')).setStyle(ButtonStyle.Primary).setEmoji('✏️'),
+    cancelPayButton(`${ids}:${method}`),
+  )
   return { embeds: [embed], components: [row, currencyRow(q.price)], files, attachments: [] }
 }
 
@@ -1383,6 +1386,17 @@ async function findProof(channel, buyerId, messageId) {
 /** Tombol cancel di pesan pembayaran; data pesanan ikut disimpan supaya bukti yang diupload bisa langsung diproses */
 function cancelPayButton(data) {
   return new ButtonBuilder().setCustomId(`order:cancel:${data}`).setLabel(L('Cancel pesanan', 'Cancel order')).setStyle(ButtonStyle.Danger).setEmoji('✖️')
+}
+
+/** Jumlah diubah: perbarui pesan "Pesanan dikonfirmasi ✅" sesuai jumlah & total baru */
+async function updateLockedOrder(channel, robloxId, robloxName, robux, via, q) {
+  const msgs = await channel.messages.fetch({ limit: 50 })
+  const locked = msgs.find((m) => m.author.id === client.user.id && ORDER_LOCKED_MARKERS.some((t) => m.embeds?.[0]?.author?.name?.startsWith(t)))
+  if (!locked) return
+  const done = orderConfirmMessage(robloxId, robloxName, robux, via, q.promo ? { ok: true, ...q.promo } : null, q.pct)
+  done.embeds[0].setColor(GREEN).setAuthor({ name: L('Pesanan dikonfirmasi ✅', 'Order confirmed ✅') }).setTitle(`${robuxText(robux)} · ${rupiah(q.price)}`)
+    .setDescription(bi('Pesanan sudah dikunci. Jumlah Robux masih bisa diubah sebelum kirim bukti bayar.', 'The order is locked. The Robux amount can still be changed before sending the payment proof.'))
+  await locked.edit({ embeds: done.embeds })
 }
 
 /** Tombol owner: tutup tiket + hapus transaksinya dari data */
@@ -1491,6 +1505,43 @@ async function handlePayment(interaction) {
     }
     await interaction.update({ components: [] })
     return submitPayment(interaction.channel, { robloxId, robloxName, robux, method }, proof)
+  }
+
+  // Buyer mengubah jumlah Robux sebelum kirim bukti bayar → pilih jumlah baru → QRIS dengan nominal baru
+  if (action === 'change' || action === 'amount' || action === 'back') {
+    if (!canUseTicket(interaction)) return interaction.reply(ephemeral(bi('Hanya pembuat tiket yang bisa mengubah pesanan.', 'Only the ticket creator can change the order.')))
+    const deal = { pct: lockedDiscount(interaction.channel), promo: lockedPromo(interaction.channel) }
+    const m = action === 'change' ? p5 : robuxStr // change: ...:robux:metode · amount/back: ...:metode
+    if (action === 'change') {
+      const current = robux
+      const embed = EmbedBuilder.from(interaction.message.embeds[0])
+        .setAuthor({ name: L('Ubah jumlah Robux', 'Change Robux amount') })
+        .setDescription(bi(`Pesanan sekarang: **${robuxText(current)}**. Pilih jumlah baru dari menu di bawah, QRIS dengan nominal baru akan muncul.`,
+          `Current order: **${robuxText(current)}**. Choose a new amount below and a QRIS with the new total will appear.`))
+        .setImage(null)
+      const menu = new StringSelectMenuBuilder().setCustomId(`pay:amount:${robloxId}:${robloxName}:${m}`)
+        .setPlaceholder(L('Pilih jumlah Robux…', 'Choose Robux amount…'))
+        .addOptions(PRICES[via].map(([n, price]) => {
+          const qq = quote(n, via, deal)
+          return {
+            label: `${robuxText(n)} · ${rupiah(qq.price)}`,
+            ...(qq.price < price ? { description: `${L('Normal', 'Normally')} ${rupiah(price)} · ${qq.promo ? `${L('kode', 'code')} ${qq.promo.code}` : `-${qq.pct}%`}` } : {}),
+            value: String(n), emoji: '💎', default: n === current,
+          }
+        }))
+      return interaction.update({
+        embeds: [embed], files: [], attachments: [],
+        components: [new ActionRowBuilder().addComponents(menu), new ActionRowBuilder().addComponents(
+          new ButtonBuilder().setCustomId(`pay:back:${robloxId}:${robloxName}:${m}:${current}`).setLabel(L('Batal ubah', 'Keep current amount')).setStyle(ButtonStyle.Secondary),
+          cancelPayButton(`${robloxId}:${robloxName}:${current}:${m}`),
+        )],
+      })
+    }
+    const newRobux = action === 'back' ? Number(p5) : Number(interaction.values[0])
+    const nq = quote(newRobux, via, deal)
+    await interaction.update(paymentDetailMessage(m, robloxId, robloxName, newRobux, via, nq))
+    if (action === 'amount') await updateLockedOrder(interaction.channel, robloxId, robloxName, newRobux, via, nq).catch((e) => console.error('Update pesanan terkunci gagal:', e.message))
+    return
   }
 
   // Owner: tutup tiket + hapus transaksi tiket ini dari data

@@ -862,8 +862,24 @@ async function openTicketChannel(interaction, roblox, via, lang, promo = null) {
     embeds: [new EmbedBuilder().setColor(GOLD).setTitle(`${L('Tiket topup Robux', 'Robux topup ticket')} · ${VIA_EMOJI[via]} ${VIA_LABEL[via]}`)
       .setDescription(bi(`Halo ${user}, terima kasih sudah order di **2Kuli**! Berikut hasil pengecekan akun Roblox kamu 👇`,
         `Hi ${user}, thank you for ordering at **2Kuli**! Here is your Roblox account check 👇`))],
+    components: [new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId('ticket:close').setLabel(L('Tutup tiket', 'Close ticket')).setStyle(ButtonStyle.Danger).setEmoji('🔒'))],
   })
-  const { outcome, payout, ...msg } = await verificationMessage(roblox, via)
+  let check
+  try {
+    check = await verificationMessage(roblox, via)
+  } catch (e) {
+    // Pengecekan gagal (mis. Roblox tidak bisa dihubungi): tiket jangan buntu, buyer bisa cek ulang
+    console.error(`Cek akun Roblox gagal di #${channel.name}:`, e.message)
+    return channel.send({
+      content: `${user}`,
+      embeds: [new EmbedBuilder().setColor(RED).setTitle(L('Pengecekan akun gagal', 'Account check failed'))
+        .setDescription(bi('Server Roblox sedang tidak bisa dihubungi. Klik **Masukkan username** untuk mencoba lagi.',
+          'Roblox could not be reached right now. Click **Enter username** to try again.'))],
+      components: [usernameButtons()],
+    })
+  }
+  const { outcome, payout, ...msg } = check
   await channel.send(msg)
   await afterCheck(channel, roblox, outcome, payout, promo)
 }

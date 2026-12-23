@@ -1,19 +1,45 @@
 // Helper API Roblox (publik, tanpa login)
+import dns from 'node:dns'
+import { Agent, fetch } from 'undici'
 
 export const GROUP_ID = Number(process.env.ROBLOX_GROUP_ID || 559137025)
 export const GROUP_URL = process.env.ROBLOX_GROUP_URL || `https://www.roblox.com/share/g/${GROUP_ID}`
 
+// Kadang satu server Roblox (IP tertentu) tidak bisa dijangkau dari VPS sementara server lain normal.
+// IP yang gagal tersambung ditandai 10 menit; percobaan berikutnya memakai IP Roblox lain (dari DNS publik).
+const CONNECT_ERRORS = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNRESET'])
+const badIps = new Map() // ip -> sampai kapan dihindari
+const publicDns = new dns.promises.Resolver({ timeout: 3000, tries: 1 })
+publicDns.setServers(['1.1.1.1', '8.8.8.8', '9.9.9.9'])
+const isBad = (ip) => (badIps.get(ip) || 0) > Date.now()
+
+function robloxLookup(hostname, opts, cb) {
+  dns.lookup(hostname, { family: 4 }, async (err, address) => {
+    let ip = err ? null : address
+    if (!ip || isBad(ip)) {
+      const alt = await publicDns.resolve4(hostname).catch(() => [])
+      ip = alt.find((a) => !isBad(a)) || ip || alt[0]
+      if (ip && ip !== address) console.warn(`🔀 ${hostname}: pakai IP Roblox lain ${ip}${address ? ` (bukan ${address})` : ''}`)
+    }
+    if (!ip) return cb(err || new Error(`DNS ${hostname} gagal`))
+    return opts?.all ? cb(null, [{ address: ip, family: 4 }]) : cb(null, ip, 4)
+  })
+}
+const robloxAgent = new Agent({ connect: { lookup: robloxLookup } })
+
 /**
  * fetch ke Roblox dengan coba ulang otomatis: API Roblox kadang lambat / timeout sesaat.
- * Coba sampai 3x (timeout 10 detik per percobaan) untuk timeout, gangguan jaringan, 429 dan 5xx.
+ * Coba sampai 4x (timeout 10 detik per percobaan) untuk timeout, gangguan jaringan, 429 dan 5xx.
  */
-async function fetchRetry(url, init = {}, tries = 3) {
+async function fetchRetry(url, init = {}, tries = 4) {
   for (let i = 1; ; i++) {
     try {
-      const res = await fetch(url, { ...init, signal: AbortSignal.timeout(10_000) })
+      const res = await fetch(url, { ...init, dispatcher: robloxAgent, signal: AbortSignal.timeout(10_000) })
       if ((res.status === 429 || res.status >= 500) && i < tries) throw Object.assign(new Error(`HTTP ${res.status}`), { retry: true })
       return res
     } catch (e) {
+      const c = e?.cause
+      if (c?.address && CONNECT_ERRORS.has(c.code)) badIps.set(c.address, Date.now() + 10 * 60_000)
       if (i >= tries) throw e
       await new Promise((r) => setTimeout(r, 1000 * i))
     }

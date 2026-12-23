@@ -9,16 +9,28 @@ export const GROUP_URL = process.env.ROBLOX_GROUP_URL || `https://www.roblox.com
 // IP yang gagal tersambung ditandai 10 menit; percobaan berikutnya memakai IP Roblox lain (dari DNS publik).
 const CONNECT_ERRORS = new Set(['ENETUNREACH', 'EHOSTUNREACH', 'ECONNREFUSED', 'ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNRESET'])
 const badIps = new Map() // ip -> sampai kapan dihindari
-const publicDns = new dns.promises.Resolver({ timeout: 3000, tries: 1 })
-publicDns.setServers(['1.1.1.1', '8.8.8.8', '9.9.9.9'])
 const isBad = (ip) => (badIps.get(ip) || 0) > Date.now()
+// Server edge Roblox melayani semua domain *.roblox.com, jadi IP yang pernah didapat untuk domain mana pun bisa dipakai.
+// Tiap DNS publik sering memberi IP edge yang berbeda, jadi ditanya satu per satu lalu digabung.
+const knownIps = new Set()
+const resolvers = ['1.1.1.1', '8.8.8.8', '9.9.9.9', '208.67.222.222'].map((server) => {
+  const r = new dns.promises.Resolver({ timeout: 2500, tries: 1 })
+  r.setServers([server])
+  return r
+})
+async function alternativeIps(hostname) {
+  const lists = await Promise.all(resolvers.map((r) => r.resolve4(hostname).catch(() => [])))
+  for (const ip of lists.flat()) knownIps.add(ip)
+  return [...knownIps].filter((ip) => !isBad(ip))
+}
 
 function robloxLookup(hostname, opts, cb) {
   dns.lookup(hostname, { family: 4 }, async (err, address) => {
+    if (!err) knownIps.add(address)
     let ip = err ? null : address
     if (!ip || isBad(ip)) {
-      const alt = await publicDns.resolve4(hostname).catch(() => [])
-      ip = alt.find((a) => !isBad(a)) || ip || alt[0]
+      const alt = await alternativeIps(hostname)
+      ip = alt[Math.floor(Math.random() * alt.length)] || ip
       if (ip && ip !== address) console.warn(`🔀 ${hostname}: pakai IP Roblox lain ${ip}${address ? ` (bukan ${address})` : ''}`)
     }
     if (!ip) return cb(err || new Error(`DNS ${hostname} gagal`))

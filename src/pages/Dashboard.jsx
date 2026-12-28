@@ -339,19 +339,17 @@ export default function Dashboard() {
 
         {/* Ringkasan */}
         <section className="grid grid-cols-2 lg:grid-cols-5 gap-3 sm:gap-4" aria-label="Ringkasan">
-          <Stat label="Total nominal" value={rupiah(stats.omzet)} accent tag={statTag} />
-          <Stat label="Robux terjual" value={`R$ ${num(stats.robux)}`} tag={statTag} />
+          <Stat label="Total nominal" unit="Rp" value={num(Math.round(stats.omzet))} accent tag={statTag} />
+          <Stat label="Robux terjual" unit="R$" value={num(stats.robux)} tag={statTag} />
           <Stat label="Jumlah transaksi" value={num(stats.count)} tag={statTag} />
-          <Stat label="Rata-rata / 1.000 R$" value={stats.robux ? rupiah(stats.rate) : '–'}
+          <Stat label="Rata-rata / 1.000 R$" unit={stats.robux ? 'Rp' : null} value={stats.robux ? num(Math.round(stats.rate)) : '–'}
             sub={stats.robux ? 'Total nominal ÷ Robux × 1.000' : 'Muncul setelah ada transaksi'} tag={statTag} />
 
           {/* Saldo: total nominal yang belum dibagi */}
-          <div className="col-span-2 lg:col-span-1 rounded-xl p-4 sm:p-5 bg-gradient-to-br from-[#2a2110] via-surface to-surface border border-gold/60 shadow-xl shadow-black/30 flex flex-col">
-            <p className="text-[13px] text-muted">Saldo <span className="text-gold">· belum dibagi</span></p>
-            <p className={`font-display font-bold mt-2 tabular-nums tracking-tight break-words text-2xl sm:text-3xl ${saldo < 0 ? 'text-danger' : 'text-yellow'}`}>
-              {busy ? '…' : rupiah(saldo)}
-            </p>
-            <p className="text-[13px] text-muted mt-1">
+          <div className="@container col-span-2 lg:col-span-1 rounded-xl p-4 sm:p-5 bg-gradient-to-br from-[#2a2110] via-surface to-surface border border-gold/60 shadow-xl shadow-black/30 flex flex-col">
+            <StatLabel label="Saldo" tag="belum dibagi" />
+            <Figure unit={busy ? null : 'Rp'} value={busy ? '…' : num(saldo)} big tone={saldo < 0 ? 'text-danger' : 'text-yellow'} />
+            <p className="text-[13px] text-muted mt-1.5">
               {saldo < 0 ? 'Minus: ada transaksi dihapus setelah dibagi' : half > 0 ? `${rupiah(half)} / owner` : 'Tidak ada yang bisa dibagi'}
             </p>
             {splitLocked && !busy && (
@@ -623,13 +621,33 @@ function Recorder({ name }) {
   )
 }
 
-function Stat({ label, value, sub, accent, tag }) {
+function Stat({ label, unit, value, sub, accent, tag }) {
   return (
-    <div className={`card p-4 sm:p-5 shadow-xl shadow-black/30 ${accent ? 'border-gold/50' : ''}`}>
-      <p className="text-[13px] text-muted">{label}{tag && <span className="text-gold"> · {tag}</span>}</p>
-      <p className={`font-display font-bold mt-2 tabular-nums tracking-tight break-words ${accent ? 'text-yellow text-2xl sm:text-3xl' : 'text-xl sm:text-2xl'}`}>{value}</p>
-      {sub && <p className="text-[13px] text-muted mt-1">{sub}</p>}
+    <div className={`@container card p-4 sm:p-5 shadow-xl shadow-black/30 ${accent ? 'border-gold/50' : ''}`}>
+      <StatLabel label={label} tag={tag} />
+      <Figure unit={unit} value={value} big={accent} tone={accent ? 'text-yellow' : 'text-fg'} />
+      {sub && <p className="text-[12px] leading-snug text-muted mt-1.5">{sub}</p>}
     </div>
+  )
+}
+
+function StatLabel({ label, tag }) {
+  return (
+    <div className="min-h-[2.25rem]">
+      <p className="text-[13px] leading-tight text-muted">{label}</p>
+      {tag && <p className="mt-1 text-[10px] font-bold uppercase tracking-[0.14em] text-gold/80">{tag}</p>}
+    </div>
+  )
+}
+
+/** Angka ringkasan: satu baris, ukuran huruf ikut lebar kartu supaya puluhan juta tidak terpotong */
+function Figure({ unit, value, big, tone }) {
+  const size = big ? 'text-[clamp(1.2rem,14cqi,1.875rem)]' : 'text-[clamp(1.1rem,12.5cqi,1.5rem)]'
+  return (
+    <p className={`mt-2.5 flex items-baseline gap-1.5 whitespace-nowrap font-display font-bold tabular-nums tracking-tight leading-none ${size} ${tone}`}>
+      {unit && <span className="text-[0.5em] font-semibold tracking-normal opacity-70">{unit}</span>}
+      <span>{value}</span>
+    </p>
   )
 }
 

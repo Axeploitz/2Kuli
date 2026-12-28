@@ -229,9 +229,9 @@ export default function Dashboard() {
   const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
   const shown = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
-  async function handleSubmit(values, proof) {
+  async function handleSubmit(values, proof, reason) {
     if (editing === 'new') await createTransaction(values, proof)
-    else await updateTransaction(editing, values, proof)
+    else await updateTransaction(editing, values, proof, reason)
     setNotice(editing === 'new' ? 'Transaksi tersimpan.' : 'Perubahan tersimpan.')
     setEditing(null)
     load(true)
@@ -714,7 +714,7 @@ const editsOf = (r) => [...(r.robux_transaction_edits || [])].sort((a, b) => (a.
 function EditedBadge({ r, nameOfId }) {
   if (!r.edited_at) return null
   const hist = editsOf(r)
-  const detail = hist.map((e) => `${fmtFull(e.edited_at)} · ${nameOfId(e.edited_by)}\n` + Object.entries(e.changes || {})
+  const detail = hist.map((e) => `${fmtFull(e.edited_at)} · ${nameOfId(e.edited_by)}\n` + (e.reason ? `  Alasan: ${e.reason}\n` : '') + Object.entries(e.changes || {})
     .map(([k, v]) => (k === 'proof' ? '  Foto bukti diganti' : `  ${EDIT_LABEL[k] || k}: ${editValue(k, v[0])} → ${editValue(k, v[1])}`)).join('\n')).join('\n\n')
   return (
     <details className="mt-1 ml-1 inline-block align-top">
@@ -727,6 +727,7 @@ function EditedBadge({ r, nameOfId }) {
           {hist.map((e) => (
             <div key={e.id}>
               <p className="text-muted">{fmtFull(e.edited_at)} · <b className="text-fg">{nameOfId(e.edited_by)}</b></p>
+              {e.reason && <p className="whitespace-normal break-words">📝 Alasan: <b className="text-fg">{e.reason}</b></p>}
               {Object.entries(e.changes || {}).map(([k, v]) => (
                 <p key={k} className="whitespace-normal break-words">
                   {k === 'proof' ? 'Foto bukti diganti' : <>{EDIT_LABEL[k] || k}: <span className="line-through text-muted">{editValue(k, v[0])}</span> → <b className="text-yellow">{editValue(k, v[1])}</b></>}

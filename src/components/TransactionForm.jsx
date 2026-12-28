@@ -23,6 +23,7 @@ export default function TransactionForm({ initial, proofUrl, onCancel, onSubmit 
       avatar: p?.avatar || null,
     }
   })
+  const [reason, setReason] = useState('')
   const [file, setFile] = useState(null)
   const [preview, setPreview] = useState(proofUrl || null)
   const [removeProof, setRemoveProof] = useState(false)
@@ -97,6 +98,7 @@ export default function TransactionForm({ initial, proofUrl, onCancel, onSubmit 
     if (!form.purchase_date) return setError('Tanggal pembelian wajib diisi.')
     if (!form.amount) return setError('Nominal wajib diisi.')
     if (!robux || robux <= 0) return setError('Jumlah Robux harus lebih dari 0.')
+    if (editing && !reason.trim()) return setError('Alasan edit wajib diisi.')
     setSaving(true)
     try {
       await onSubmit(
@@ -110,7 +112,8 @@ export default function TransactionForm({ initial, proofUrl, onCancel, onSubmit 
           notes: form.notes.trim() || null,
           via: form.via,
         },
-        { file, remove: removeProof && !file }
+        { file, remove: removeProof && !file },
+        reason.trim(),
       )
     } catch (err) {
       setError('Gagal menyimpan: ' + (err.message || err))
@@ -209,6 +212,15 @@ export default function TransactionForm({ initial, proofUrl, onCancel, onSubmit 
             )}
             <input ref={fileInput} type="file" accept="image/*" className="sr-only" onChange={pickFile} tabIndex={-1} />
           </div>
+
+          {editing && (
+            <div className="mt-5">
+              <label className="label" htmlFor="f-reason">Alasan edit <span className="text-danger">*</span></label>
+              <input id="f-reason" type="text" maxLength={300} required placeholder="Contoh: salah input nominal, buyer ganti jumlah Robux" className="field"
+                value={reason} onChange={(e) => setReason(e.target.value)} />
+              <p className="mt-1.5 text-[12px] text-muted">Wajib diisi. Alasan tampil di riwayat edit transaksi.</p>
+            </div>
+          )}
 
           {error && <p role="alert" className="mt-5 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2.5 text-sm text-danger">{error}</p>}
         </div>

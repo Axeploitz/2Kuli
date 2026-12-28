@@ -11,6 +11,9 @@ function friendly(error) {
   if (/payment_verified|can_verify_payment|\bprocessed\b/.test(error?.message || '')) {
     return new Error('Database belum di-update. Jalankan file supabase/migration-005-status-transaksi.sql di Supabase SQL Editor.')
   }
+  if (/edit_reason/.test(error?.message || '')) {
+    return new Error('Database belum di-update. Jalankan file supabase/migration-026-alasan-edit.sql di Supabase SQL Editor.')
+  }
   if (/saldo_splits|split_saldo|owner_directory|created_by_email/.test(error?.message || '')) {
     return new Error('Database belum di-update. Jalankan file supabase/migration-003-saldo-owner.sql di Supabase SQL Editor.')
   }
@@ -79,7 +82,8 @@ export async function createTransaction(values, proof) {
   return data
 }
 
-export async function updateTransaction(existing, values, proof) {
+export async function updateTransaction(existing, values, proof, reason) {
+  if (!reason?.trim()) throw new Error('Alasan edit wajib diisi.')
   let proof_path = existing.proof_path
   let newPath = null
   if (proof?.file) {
@@ -89,7 +93,7 @@ export async function updateTransaction(existing, values, proof) {
     proof_path = null
   }
   const { data, error } = await withoutViaFallback(
-    (v) => supabase.from(TABLE).update({ ...v, proof_path }).eq('id', existing.id).select().single(),
+    (v) => supabase.from(TABLE).update({ ...v, proof_path, edit_reason: reason.trim() }).eq('id', existing.id).select().single(),
     values,
   )
   if (error) {

@@ -642,7 +642,7 @@ function StatLabel({ label, tag }) {
 
 /** Angka ringkasan: satu baris, ukuran huruf ikut lebar kartu supaya puluhan juta tidak terpotong */
 function Figure({ unit, value, big, tone }) {
-  const size = big ? 'text-[clamp(1.2rem,14cqi,1.875rem)]' : 'text-[clamp(1.1rem,12.5cqi,1.5rem)]'
+  const size = big ? 'text-[clamp(1rem,14cqi,1.875rem)]' : 'text-[clamp(0.95rem,12.5cqi,1.5rem)]'
   return (
     <p className={`mt-2.5 flex items-baseline gap-1.5 whitespace-nowrap font-display font-bold tabular-nums tracking-tight leading-none ${size} ${tone}`}>
       {unit && <span className="text-[0.5em] font-semibold tracking-normal opacity-70">{unit}</span>}

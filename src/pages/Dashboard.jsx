@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useAuth } from '../context/AuthContext'
 import { useNoIndex } from '../lib/useNoIndex'
-import { fmtDate, num, rupiah } from '../lib/format'
+import { fmtDate, num, rupiah, today } from '../lib/format'
 import {
   checkOwner, createTransaction, deleteSplit, deleteTransaction, listSplits, listTransactions, ownerDirectory, canVerifyPayment, setTxStatus, setSplitAck,
   purgeClosedProofs, signedUrls, splitSaldo, updateTransaction,
@@ -156,6 +156,12 @@ export default function Dashboard() {
     const edited = list.filter((r) => r.edited_at).length
     return { no: sheetNo, count: list.length, total, from, close, edited }
   }, [rows, sheetNo, sheetOf, splitsAsc])
+  // Pendapatan hari ini (tanggal pembelian = hari ini, semua transaksi)
+  const todayDate = today()
+  const todayInfo = useMemo(() => {
+    const list = rows.filter((r) => r.purchase_date === todayDate)
+    return { total: list.reduce((x, r) => x + Number(r.amount), 0), count: list.length }
+  }, [rows, todayDate])
   const currentTotal = useMemo(() => rows.filter((r) => sheetOf(r) === currentSheet).reduce((a, r) => a + Number(r.amount), 0), [rows, sheetOf, currentSheet])
 
   // Nama pencatat: cocokkan ID akun (created_by) dengan user Supabase
@@ -425,7 +431,7 @@ export default function Dashboard() {
 
           {error && <p role="alert" className="m-4 sm:m-5 rounded-lg border border-danger/40 bg-danger/10 px-4 py-3 text-sm text-danger">{error}</p>}
 
-          {sheetInfo && !busy && <SheetSummary info={sheetInfo} saldo={saldo} currentTotal={currentTotal} />}
+          {sheetInfo && !busy && <SheetSummary info={sheetInfo} saldo={saldo} currentTotal={currentTotal} todayInfo={todayInfo} />}
 
           {/* Tabel (desktop) */}
           <div className="hidden md:block overflow-x-auto">
@@ -673,7 +679,7 @@ const fmtShort = (iso) => new Date(iso).toLocaleDateString('id-ID', { day: 'nume
 const fmtFull = (iso) => new Date(iso).toLocaleString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
 /** Ringkasan lembar: periode, total, dan (kalau sudah ditutup) berapa yang dibagi */
-function SheetSummary({ info, saldo, currentTotal }) {
+function SheetSummary({ info, saldo, currentTotal, todayInfo }) {
   const { no, count, total, from, close, edited } = info
   const diff = close ? total - Number(close.amount) : 0
   const carry = saldo - currentTotal // sisa dari lembar lama (pembulatan / edit setelah dibagi)
@@ -690,9 +696,13 @@ function SheetSummary({ info, saldo, currentTotal }) {
           {from ? `Sejak ${fmtFull(from)}` : 'Dari transaksi pertama'} {close ? `– ${fmtFull(close.created_at)}` : '– sekarang'}
         </p>
       </div>
-      <dl className="mt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm">
+      <dl className={`mt-3 grid grid-cols-2 gap-3 text-sm ${close ? 'sm:grid-cols-4' : 'sm:grid-cols-3 lg:grid-cols-5'}`}>
         <div><dt className="text-[12px] text-muted">Transaksi</dt><dd className="font-semibold tabular-nums">{num(count)}{edited > 0 && <span className="text-gold-soft font-normal"> · {edited} diedit</span>}</dd></div>
         <div><dt className="text-[12px] text-muted">Total nominal lembar</dt><dd className="font-semibold tabular-nums text-yellow">{rupiah(total)}</dd></div>
+        {!close && todayInfo && (
+          <div><dt className="text-[12px] text-muted">Pendapatan hari ini</dt>
+            <dd className="font-semibold tabular-nums text-ok">{rupiah(todayInfo.total)} <span className="text-muted font-normal">· {num(todayInfo.count)} transaksi</span></dd></div>
+        )}
         {close ? (
           <>
             <div><dt className="text-[12px] text-muted">Dibagi saat Bagi 2 #{no}</dt><dd className="font-semibold tabular-nums">{rupiah(close.amount)} <span className="text-muted font-normal">({rupiah(close.share)}/owner)</span></dd></div>

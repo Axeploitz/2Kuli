@@ -670,6 +670,10 @@ async function handleInteraction(interaction) {
     if (interaction.customId?.startsWith('order:')) return await handleOrder(interaction)
     if (interaction.customId?.startsWith('pay:')) return await handlePayment(interaction)
     if (interaction.customId?.startsWith('proc:')) return await handleProcess(interaction)
+    if (interaction.customId?.startsWith('copyname:')) {
+      if (!OWNER_IDS.includes(interaction.user.id)) return await interaction.reply(ephemeral(bi('🔒 Tombol ini khusus owner.', '🔒 This button is for owners only.')))
+      return await interaction.reply({ content: interaction.customId.slice('copyname:'.length), flags: MessageFlags.Ephemeral })
+    }
     if (interaction.customId?.startsWith('fx:')) return await handleCurrency(interaction)
 
     if (interaction.isButton()) {
@@ -1684,9 +1688,15 @@ function processMessage(tx, robloxName, robux, processed, via = 'payout') {
     .setLabel(processed ? processedLabel(processed.name) : L('Proses', 'Process'))
     .setEmoji(processed ? '🔒' : '⚙️')
     .setDisabled(!!processed)
+  // Tombol kedua: username Roblox untuk disalin owner (balasan hanya terlihat oleh owner yang klik)
+  const copy = new ButtonBuilder()
+    .setCustomId(`copyname:${robloxName}`.slice(0, 100))
+    .setStyle(ButtonStyle.Secondary)
+    .setLabel('Copy username')
+    .setEmoji('📋')
   return {
     embeds: [embed],
-    components: [new ActionRowBuilder().addComponents(button)],
+    components: [new ActionRowBuilder().addComponents(button, copy)],
     allowedMentions: { users: [] },
   }
 }
